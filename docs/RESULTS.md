@@ -13,7 +13,8 @@ python -m auv_sf_sac.cleanrl_sac \
 
 ## 评估口径
 
-`scripts/eval.py`，确定性动作（取 tanh(mean)），航线每回合随机抽，每类 10 回合（30 回合共 30 条）。
+`scripts/eval.py`，确定性动作（取 tanh(mean)），航线每回合随机抽。
+300k 那一行是 30 回合（每类 10），开 DR 那行 18 回合（每类 6），早期快照各 9 回合（每类 3，所以抖动大）。
 
 | 阶段 | 横向 RMS | arc | line | sine | 成功率 |
 |---|---|---|---|---|---|
