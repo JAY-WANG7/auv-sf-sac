@@ -10,6 +10,7 @@ __pycache__/
 
 # 训练产物
 runs/
+logs/
 logs_*.txt
 *.csv
 *.svg

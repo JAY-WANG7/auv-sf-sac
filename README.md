@@ -1,18 +1,23 @@
 # auv-sf-sac — 直接用 Stonefish 当物理引擎训练 AUV 航迹跟踪策略
 
 把 Stonefish（Girona500 的水动力/推进器/传感器模型）通过 **pybind11 编译成无头、无渲染、
-不等实时时钟** 的 C++ 扩展，外面套一层和 `auv-sim-sac` 完全同构的 Gymnasium 环境，
-用 CleanRL 的 SAC 训练。
+不等实时时钟** 的 C++ 扩展，外面套一层 Gymnasium 环境，用 CleanRL 的 SAC 训练。
+
+平台按毕业设计任务书改造成**欠驱动**：删掉横向推进器，水平面只剩"纵向推力 + 差动偏航力矩"
+两个控制输入（3 自由度 / 2 输入）；观测不再由 Python 运动学伪造，而是**直接读 Stonefish
+的 DVL（4 束射线打到海底平面）、罗经、压力、IMU 和惯导解算**，Python 只负责丢包/额外噪声/
+定位中断这些"感知不可靠"的建模。
 
 一句话对比：
 
 | | auv-sim-sac（旧） | auv-sf-sac（本仓库） |
 |---|---|---|
-| 训练用物理 | 自己写的 3 自由度 Python 运动学/动力学 | Stonefish 多体 + 浮力 + 5 推进器 + 转子动力学 |
+| 训练用物理 | 自己写的 3 自由度 Python 运动学/动力学 | Stonefish 多体 + 浮力 + 4 推进器 + 转子动力学 |
 | 验证用物理 | Stonefish（sim2sim 有差距） | 同一套 Stonefish（**差距归零**） |
-| 实时性 | 纯 Python，快 | **~96× 实时**（103.8 µs / 100 Hz 物理步） |
+| 实时性 | 纯 Python，快 | **~81× 实时**（123.3 µs / 100 Hz 物理步） |
 | 渲染 | 无 | 无（`ConsoleSimulationApp`，训练期不需要 RViz/3D） |
-| 观测/奖励/航线/传感器/DR | — | **与旧项目逐项相同**，只换物理 |
+| 观测量来源 | Python 传感器模型（纯数值噪声） | **Stonefish 传感器本体**（DVL 射线/罗经/压力/惯导） |
+| 驱动形式 | 过驱动（5 推进器，含横向） | **欠驱动**（无横向推进器，2 个控制输入） |
 
 训练环境的观测是 17 维 × 6 帧 = 102 维，动作 2 维（推力、偏航），控制 10 Hz、物理 100 Hz。
 
@@ -20,20 +25,24 @@
 
 | 指标 | 数值 | 出处 |
 |---|---|---|
-| 纯物理吞吐 | 103.8 µs / 物理步 ≈ **96× 实时**（9636 步/s） | `scripts/bench.py` |
-| 完整 env.step() | 1.18 ms / 控制步 ≈ **85× 实时**（849 控制步/s） | `scripts/bench.py` |
-| 1 秒仿真耗时 | 纯物理 10.4 ms，含观测/奖励 118 ms | `scripts/bench.py` |
-| LOS+PD 经典基线（真值状态） | 横向 RMS **0.54 m**，成功率 100% | `scripts/sanity.py` |
-| SAC 训练速度 | ~170 SPS（含反向传播，RTX 4060 Laptop） | `docs/RESULTS.md` |
-| 300k 步耗时 | 约 29 min | 同上 |
-| 训练后策略 | 横向 RMS **1.70 m**，成功率 100%（line 1.24 / arc 2.03 / sine 1.95） | `docs/RESULTS.md` |
-| 满推稳态航速 | 0.663 m/s（setpoint 1.0） | `scripts/calibrate.py` |
-| 满差动转向率 | 0.232 rad/s @ 巡航（掉速到 42%） | `scripts/calibrate.py` |
+| 纯物理吞吐 | 123.3 µs / 物理步 ≈ **81× 实时**（8108 步/s） | `scripts/bench.py` |
+| 完整 env.step() | 1.41 ms / 控制步 ≈ **71× 实时**（709 控制步/s） | `scripts/bench.py` |
+| 1 秒仿真耗时 | 纯物理 12.3 ms，含观测/奖励 141 ms | `scripts/bench.py` |
+| LOS+PD 经典基线（真值状态） | 横向 RMS **0.58 m**，成功率 100% | `scripts/sanity.py` |
+| SAC 训练速度 | ~175 SPS（含反向传播，RTX 4060 Laptop） | `docs/RESULTS.md` |
+| 300k 步耗时 | 约 28 min | 同上 |
+| 训练后策略（step150k） | 横向 RMS **2.20 m**，成功率 100%（line 1.14 / arc 3.48 / sine 1.60） | `docs/RESULTS.md` |
+| 满推稳态航速 | 0.633 m/s（setpoint 1.0） | `scripts/calibrate.py` |
+| 满差动转向率 | 0.231 rad/s @ 巡航（掉速到 46%） | `scripts/calibrate.py` |
 
-`0.54 m` 这个数字很重要（注意：sanity.py 给经典控制器的是**真值状态**，是上限参考；RL 策略只能看带噪声、USBL 稀疏的观测，两者不是同一难度）：旧项目里同一套 LOS+PD 在**纯 Python 环境**里是 0.45–0.57 m，
-而用 Python 环境训练出的策略搬到 Stonefish 里是 1.3–4.1 m。也就是说石鱼里经典控制器
-能到 0.54 m，说明环境本身的物理尺度是可信的，剩下那 1.3–4.1 m 全是 **sim2sim 差距**——
-这正是本项目要消掉的东西。
+`0.58 m` 这个数字很重要：sanity.py 给经典控制器的是**真值状态**（真实横向误差 + 真实航向），
+是上限参考；RL 策略只能看到带噪声的罗经/DVL、10 Hz 的 DVL、以及"惯导 + 低频定位修正"的位置，
+两者不是同一难度。策略 2.20 m 与 0.58 m 的差距里，既有"传感器通行费"，也有策略本身没学好
+（`|e|` 曲线显示弧段一律切内弯，见 `docs/RESULTS.md` 的失败分析）。
+
+顺带说明为什么做这个项目：旧方案是**纯 Python 环境训练 → Stonefish 验证**，同一套 LOS+PD 在
+Python 里 0.45–0.57 m、搬到 Stonefish 里策略却是 1.3–4.1 m，那一段就是 sim2sim 差距。
+现在训练和评估都用同一个 Stonefish 物理，这个差距被消掉了，剩下的误差是纯粹的"策略行不行"。
 
 ![训练后的 6 个回合轨迹（蓝=参考航线，彩=实走）](docs/track.png)
 
@@ -46,7 +55,7 @@ scenarios/girona500_train.scn          （由 stonefish_ros2 的 ROS 场景删�
 libStonefish.so  ── Bullet 3.26 多体 + 浮力 + 推进器 ──►  C++ 扩展 _sf_gym（无渲染，直接 StepSimulation(dt)）
         ▲                                                      │  StonefishSim
         │                                                      ▼
-   5 个推进器 setpoint                          auv_sf_sac/sim.py     动作映射 + 深度 PD + 反查表
+   4 个推进器 setpoint                          auv_sf_sac/sim.py     动作映射 + 深度 PID + 反查表
         ▲                                                      ▼
         │                                        auv_sf_sac/env.py    Gymnasium：102 维观测 / 2 维动作
         │                                                      ▼
@@ -85,15 +94,15 @@ libStonefish.so 一致**，否则 `Scalar` 在两边一个是 double 一个是 f
 ```bash
 python -m auv_sf_sac.register      # 三个环境过 gymnasium check_env
 python scripts/calibrate.py        # 打印速度/转向/升沉标定表
-python scripts/sanity.py           # LOS+PD 基线（应得到 RMS ≈ 0.54 m、成功率 100%）
-python scripts/bench.py            # 吞吐基准（应得到 ~96× 实时）
+python scripts/sanity.py           # LOS+PD 基线（应得到 RMS ≈ 0.58 m、成功率 100%）
+python scripts/bench.py            # 吞吐基准（应得到 ~81× 实时，欠驱动 + DVL）
 ```
 
 ### 3. 训练
 
 ```bash
 python -m auv_sf_sac.cleanrl_sac \
-    --exp-name sf_sac_dr_300k --total-timesteps 300000
+    --exp-name ua3_dr_300k --total-timesteps 300000
 #   布尔开关用 --no-cuda / --no-track
 
 tensorboard --logdir runs
@@ -104,7 +113,7 @@ tensorboard --logdir runs
 ### 4. 评估
 
 ```bash
-python scripts/eval.py --model runs/<run>/sf_sac_dr_300k.cleanrl_model \
+python scripts/eval.py --model runs/<run>/ua3_dr_300k.cleanrl_model \
     --episodes 9 --svg eval.svg
 python scripts/eval.py --model ... --dr        # 开域随机化再考一遍泛化
 
@@ -122,8 +131,8 @@ matplotlib——训练环境一般不装它）。
 
 ```bash
 # A. 导出策略（conda 里跑，节点侧不需要 torch）
-python scripts/export_npz.py --model runs/<run>/sf_sac_dr_300k.cleanrl_model \
-    --out models/sf_sac_dr_300k.npz
+python scripts/export_npz.py runs/<run>/ua3_dr_300k_step150000.cleanrl_model \
+    --out models/ua_sf_sac_150k.npz
 
 # B. 一条命令：Stonefish(GUI) + 策略节点 + RViz
 ./scripts/demo_stonefish.sh
@@ -133,8 +142,9 @@ python scripts/export_npz.py --model runs/<run>/sf_sac_dr_300k.cleanrl_model \
 
 ![RViz 闭环跟踪](docs/rviz_demo.png)
 
-实测（官方 Stonefish 节点 + 本仓库策略节点闭环）：图形版 1280×720 下 **成功 108.9 s，
-横向 RMS 1.14 m**（`eval.py` 同一策略 line 上是 1.24 m）；一条命令跑通的一轮 RMS 1.68 m。
+实测（官方 Stonefish 节点 + 本仓库策略节点闭环，欠驱动场景 4 推进器）：**成功 109.5 s，
+横向 RMS 1.08 m**（`eval.py` 同一策略 line 上是 1.14 m，两者对得上）。早前过驱动版本用图形版
+1280×720 跑过一次 108.9 s / 1.14 m，那是同一套链路。
 不想开 RViz 也行：节点会把逐拍状态和参考航线写成 CSV，`scripts/plot_rviz.py` 用 matplotlib
 直接画出同一张图（静态 PNG / GIF 动画 / `--live` 实时订阅标记）：
 
@@ -152,7 +162,14 @@ python scripts/export_npz.py --model runs/<run>/sf_sac_dr_300k.cleanrl_model \
   深度误差、视线前视误差、传感器新鲜度等（`env.py` 的 docstring 有逐维定义）。
   `AUV-SF-track-nostack-v0` 给单帧 17 维（消融用），`AUV-SF-track-truth-v0` 给真值观测（上限参考）。
 - **动作** 2 维，`[-1, 1]`：`[推力, 偏航]`。推力经反查表映射成"期望航速 → 推进器 setpoint"
-  （补偿了 0.3 以下的死区），偏航是左右两个推进器的差动，深度由内部 PD 真的保持在 20 m。
+  （补偿了 0.45 以下的死区），偏航是左右两个纵向推进器的差动 —— **没有横向推进器**，
+  水平面 3 自由度只有这 2 个输入（欠驱动），横向速度完全由转向耦合产生；深度由内部
+  PID（kp/kd/ki = 1.5/2.0/0.4）保持在 20 m，不占动作维度。
+- **观测量** 来自 Stonefish 传感器本体：DVL（4 束射线打到 z=25 m 的海底平面，8 通道）、
+  罗经、压力、IMU、惯导（`install_ins()` 在 C++ 里挂上去的，.scn 声明不了）。
+  Python 侧只加丢包、额外噪声、定位中断，见 `auv_sf_sac/nav.py` 与 DESIGN 的 5.1 节。
+  位置修正 `position_aid`：`usbl`（默认，惯导+低频修正）、`ins`（纯惯导，会漂）、
+  `none`（只靠 DVL+罗经航位推算）。
 - **奖励** `r = 前进(封顶于巡航速度) − 2.0·|e|/10 − 0.5·|Δψ| − 0.3·超速 − 0.05·Σ(a−a_prev)²`
 - **终止** `|e| > 10 m` → −50；`s ≥ L−2` → +100；200 s 超时截断。
 - **域随机化** 在动作映射层：推力权限 ×U(0.30, 1.15)、转向权限 ×U(0.10, 1.10)，
@@ -176,15 +193,22 @@ ROS 2 节点。所以 `cpp/sf_gym.cpp` 是手写的：整个绑定只暴露 13 �
    完全不出力（`Thruster::Update` 只在 `IsInsideFluid()` 为真时算推力），会自由下坠。
 4. **传感器/推进器名带机器人名前缀**：`girona500/dynamics`、`girona500/ThrusterSurgePort`。
 5. 启动时那行 `[INFO] Welcome to Stonefish 1.6.` 在替换 console 之前打印，无法静默，无害。
-6. 训练吞吐的天花板是 Bullet 多体 + 浮力体积查询 + 5 个推进器转子动力学（去掉传感器
+6. 训练吞吐的天花板是 Bullet 多体 + 浮力体积查询 + 推进器转子动力学（去掉传感器
    一点没变快）。要更快只能减少推进器/关掉转子动力学，会改变物理。
+7. **Stonefish 1.6 没有 USBL/声学定位传感器**（`REGISTER_SENSOR` 只有 acc/compass/dvl/
+   force_torque/gps/gyro/imu/multibeam/odometry/pressure/profiler/encoder/torque）。
+   所以"外部定位修正"是在 Python 侧建模的，`position_aid="usbl"` 时用的是惯导 + 加噪
+   低频输出，文档里明确标注，不要当成 Stonefish 给的。
 
 ## 目录
 
 ```
-cpp/sf_gym.cpp              # pybind11 绑定（HeadlessManager / HeadlessApp / StonefishSim）
-scenarios/girona500_train.scn   # 训练场景（ROS 标签已删）
-auv_sf_sac/sim.py           # 推进器映射、深度 PD、传感器读取（薄封装）
+cpp/sf_gym.cpp              # pybind11 绑定（HeadlessManager / HeadlessApp / StonefishSim + install_ins）
+scenarios/girona500_underactuated.scn  # 训练场景：4 推进器欠驱动 + DVL/罗经 + 海底
+scenarios/girona500_train.scn   # 改造前的 5 推进器版本（保留作对照）
+scripts/make_underactuated_scn.py  # 从 train 场景生成欠驱动版（改了什么一目了然）
+auv_sf_sac/sim.py           # 推进器映射、深度 PID、读 Stonefish 传感器（薄封装）
+auv_sf_sac/nav.py           # 观测层：Stonefish 数据 + 丢包/噪声/定位中断 + 可信度指标
 auv_sf_sac/env.py           # Gymnasium 环境：观测/奖励/终止/DR
 auv_sf_sac/register.py      # 环境注册 + 环境变量档位
 auv_sf_sac/cleanrl_sac.py   # CleanRL SAC

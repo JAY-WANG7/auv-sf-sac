@@ -61,11 +61,13 @@ from gymnasium import spaces
 
 from .paths import DEFAULT_KINDS, PATH_LENGTH, make_path, wrap_pi
 from .quality import SENSOR_QUALITY
-from .sensors import SensorConfig, SensorModel
+from .nav import StonefishNav
 from .sim import U_MAX, StonefishAUV
 
 DEPTH_TRUE = 20.0      # [m] 任务深度（Stonefish 里 z 向下，20 m 足够远离水面和底）
-ALTITUDE = 10.0        # [m] 离底高度（决定 DVL 是否锁底）
+# DVL 的离底高度现在是 Stonefish 射线真的量出来的（nav.py 的 altitude），
+# 这个常量只留给"需要构造理想观测"的地方用。
+ALTITUDE = 10.0
 
 
 class AUVSFTrackEnv(gym.Env):
@@ -94,6 +96,7 @@ class AUVSFTrackEnv(gym.Env):
                  start_yaw_max: float = 15.0,
                  use_feasible_filter: bool = False,
                  use_course_reward: bool = False,
+                 position_aid: str = "usbl",
                  use_los_reward: bool = False,
                  los_delta: float = 4.0,
                  yaw_gate_e: float = 0.0,
@@ -123,6 +126,7 @@ class AUVSFTrackEnv(gym.Env):
         # ---- 任务 ----
         self.path_kinds = DEFAULT_KINDS if path_kind == "random" else (path_kind,)
         self.quality = sensor_quality
+        self.position_aid = str(position_aid)
         self.max_time = float(max_time)
         self.u_cruise = float(u_cruise)
         self.random_start = bool(random_start)
@@ -164,13 +168,15 @@ class AUVSFTrackEnv(gym.Env):
     # ------------------------------------------------------------------ #
     # 内部工具
     # ------------------------------------------------------------------ #
-    def _build_sensors(self):
-        """每回合换一组噪声实现（避免过拟合某一组噪声样本）。"""
+    def _build_sensors(self, start_xy=(0.0, 0.0)):
+        """每回合换一组噪声实现（避免过拟合某一组噪声样本）。
+
+        数据源是 Stonefish 的传感器本体（DVL 射线、压力、罗经、IMU、惯导），
+        本层只负责丢包 / 额外噪声 / 定位中断这些"可靠性"建模。
+        """
         seed = int(self.np_random.integers(0, 2 ** 31 - 1))
-        cfg = SensorConfig(seed=seed, **SENSOR_QUALITY[self.quality])
-        self.sensors = SensorModel(cfg)
-        self.sensors.true_depth = self.depth
-        self.sensors.altitude = ALTITUDE
+        self.sensors = StonefishNav(self.auv, quality=self.quality, seed=seed,
+                                    aid=self.position_aid, start_xy=start_xy)
 
     def _curvature(self, s: float) -> float:
         d = 0.5
@@ -226,7 +232,8 @@ class AUVSFTrackEnv(gym.Env):
 
     # ------------------------------------------------------------------ #
     def _sense(self):
-        """按各自速率采样传感器；未更新时零阶保持。与 auv-sim-sac 完全一致。"""
+        """读一帧 Stonefish 传感器，再按各自速率保持（零阶保持）。"""
+        self.sensors.update()
         cfg = self.sensors.cfg
         self.gyro_r = float(self.sensors.imu(self.z)["gyro_r"])
         if self.obs_mode == "truth":
@@ -283,10 +290,10 @@ class AUVSFTrackEnv(gym.Env):
     def _authority_cap(self) -> float:
         """本回合平台能提供的最大曲率 = r_max / u_cruise。
 
-        r_max 为 Stonefish 实测满差动转向率：巡航速度（u≈0.47 m/s）下
-        0.232 rad/s（scripts/calibrate.py 的 C 段），与航速近似成正比。
+        r_max 为 Stonefish 实测满偏航指令下的转向率：巡航速度（u≈0.45 m/s）下
+        0.21 rad/s（scripts/calibrate.py 的 C 段 + sim.R_MAX），与航速近似成正比。
         """
-        r_max = 0.23 * self.yaw_scale * (self.u_cruise / 0.47)
+        r_max = 0.21 * self.yaw_scale * (self.u_cruise / 0.45)
         return r_max / max(self.u_cruise, 1e-6)
 
     def _sample_feasible_path(self, kind: str, tries: int = 12):
@@ -323,7 +330,6 @@ class AUVSFTrackEnv(gym.Env):
     # ------------------------------------------------------------------ #
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
-        self._build_sensors()
         self._apply_domain_randomization()
 
         kind = str(self.np_random.choice(self.path_kinds))
@@ -343,6 +349,7 @@ class AUVSFTrackEnv(gym.Env):
 
         st = self.auv.reset(x=float(pos[0]), y=float(pos[1]),
                             depth=self.depth, psi=psi0)
+        self._build_sensors(start_xy=(float(pos[0]), float(pos[1])))
         self.z = np.array([st["x"], st["y"], st["psi"], st["u"], st["v"], st["r"], 0.0])
 
         self.t = 0.0

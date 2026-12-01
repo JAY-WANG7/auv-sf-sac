@@ -64,7 +64,7 @@ mgr_->SimulationStepCompleted(dt_);     // 只有这个回调是给 ROS 发布�
 | 方法 | 底层 |
 |---|---|
 | `reset(x, y, depth, yaw)` | `Quaternion(Z,yaw)` + `Transform` → `Robot::Respawn()`；推进器清零；所有 `Sensor::Reset()` |
-| `step(setpoints)` / `advance(n)` | 设 5 个 `Thruster::SetSetpoint`，然后循环 `StepSimulation(dt)` |
+| `step(setpoints)` / `advance(n)` | 设 4 个 `Thruster::SetSetpoint`，然后循环 `StepSimulation(dt)` |
 | `state()` | `Robot::GetTransform()` + `GetLinearVelocity/AngularVelocity` → 13 doubles `[pos3, quat4(wxyz), linvel3, angvel3]` |
 | `link_state(name)` | 同上，对任意 link |
 | `sensor_sample(name)` | `dynamic_cast<ScalarSensor*>` → `GetLastSample().GetData()` |
@@ -94,42 +94,99 @@ mgr_->SimulationStepCompleted(dt_);     // 只有这个回调是给 ROS 发布�
 > `ocean->IsInsideFluid(thrusterPoint)` 为真时才产生推力，否则 `thrust_=0`。所有动力学
 > 测试必须从水下开始，否则会得到"满推不动的神秘结果"（实际上是 1.714 m/s² 自由下坠）。
 
-## 4. 场景
+## 4. 场景（欠驱动版）
 
-`scenarios/girona500_train.scn` = `stonefish_ros2/scenarios/girona500auv_ros.scn`
-删掉所有 `<ros_publisher>` / `<ros_subscriber>` / `<ros_base_link_transform>` 标签
-（307 → 299 行）。普通 `ScenarioParser` 不认识这些标签。
+`scenarios/girona500_underactuated.scn` 由 `girona500_train.scn`（= stonefish_ros2 的
+`girona500auv_ros.scn` 去掉 ROS 标签）改造而来，`scripts/make_underactuated_scn.py`
+可以一键重新生成，改了什么一目了然：
 
-保留的东西（都是要用的物理）：Girona500 车体（149.303 kg，惯量 95.4/127.4/134.9，
-排水体积 147 dm³）、5 个推进器（`ThrusterSurgePort/Starboard`、`ThrusterHeaveBow/Stern`、
-`ThrusterSway`，桨径 0.18 m，`mechanical_pi` 转子动力学 kp=1.0 ki=0.5 ilimit=2.0，
-`fluid_dynamics` 推力系数 0.48）、传感器 dynamics/pressure/acc/imu_filter/gps。
+1. **删掉横向推进器 `ThrusterSway`**。水平面从此没有直接侧向力，只剩"纵向合力 + 差动
+   偏航力矩"两个独立输入 —— 3 自由度 / 2 输入 = **欠驱动**，正是任务书要求的对象。
+2. **配平到近中性浮力**：电池舱 70.0 → 64.9 kg，总质量 149.303 → 144.203 kg。
+   实测自由漂 `vz ≈ 0`（原版是 −0.07 m/s 的负浮力，每波都要靠垂向推力顶着）。
+3. **补海底平面**：`<static name="Seabed" type="plane" z=25 m>`，给 DVL 一个真实回波面。
+4. **补两个真传感器**：4 波束 DVL（30° 锥角、10 Hz、速度噪声 0.01 m/s、blanking 0.8 m，
+   装在龙骨下方 z = +0.45 m，`beam_positive_z="true"` 朝下）和罗经（20 Hz、噪声
+   0.01 rad ≈ 0.57°）。
+5. **保留垂向两个推进器**，但它们不参与策略动作，只由内部定深 PID 驱动。为什么不能连它们
+   一起删：实测只留两个纵向推进器时，巡航俯仰约 11°，车会以 0.17 m/s 持续爬升
+   （20 s 内 20 → 16.6 m），三自由度平面假设直接失效。
 
-训练时**没有**加海流、没有加传感器真实的方位依赖缺陷（那部分靠 `sensors.py` 的噪声模型
-在观测侧模拟）。
+留着的物理：车体 144.2 kg、排水体积 147 dm³、桨径 0.18 m、`mechanical_pi` 转子动力学
+（kp=1.0 ki=0.5 ilimit=2.0）、`fluid_dynamics` 推力系数 0.48。
+
+训练场景里**没有**海流，也没有把传感器噪声写死在场景里 —— 见下一节。
 
 ## 5. 动作映射（`sim.py`）
 
-策略输出 `a = [a_T, a_N] ∈ [-1,1]²`，映射到 5 个推进器：
+策略输出 `a = [a_T, a_N] ∈ [-1,1]²`，落到 4 个推进器：
 
 ```
-a_T ≥ 0:  u_des = u_cruise + a_T·(U_MAX − u_cruise)       # 0.45 → 0.68 m/s
+a_T ≥ 0:  u_des = u_cruise + a_T·(U_MAX − u_cruise)        # 0.45 → 0.633 m/s
 a_T < 0:  u_des = u_cruise·(1 + a_T)                       # 0.45 → 0
-u_des   *= thrust_scale                                    # 域随机化
+u_des   *= thrust_scale                                    # 域随机化：桨垢/电压降
 sp_fwd   = interp(u_des, SPEED_TABLE)                      # 反查 setpoint（补偿死区）
-d        = a_N · 1.0 · yaw_scale
+d        = yaw_curve(|a_N·yaw_scale|)                      # 标定反查表（绝对值，见下）
 port     = −(sp_fwd + d),  stbd = −(sp_fwd − d)            # 负 = 前进；差动 = 偏航
-heave    = depth PD: 0.55·(depth − z) + 1.20·vz   →  过死区  →  [Bow, Stern]
-sway     = 0                                               # 第 5 个推进器不用
+heave    = 1.5·(depth − z) + 2.0·vz + 0.4·∫(depth − z)     # 定深 PID（不是策略维度）
+            → 过死区 0.22 → [Bow, Stern]
 ```
 
-死区为什么必须补偿：setpoint 0.15 只换来 0.015 m/s，0.25 才 0.036 m/s。不补偿的话
-策略在低速段基本没有分辨率，前 30% 的动作行程是"空挡"。
+**为什么 2 个输入**：水平面欠驱动的定义就是"没有横向推进器"——横向速度 `v` 只能由
+转向时的耦合产生（实测满差动时 `v ≈ −0.16 m/s`）。深度由辅助环维持，不占动作维度，
+这样策略面对的输入约束与任务书一致，也便于和传统控制器对比。
 
-深度为什么用内部 PD：把 4 维动作（含深度）压成 2 维，和旧项目可比；而且定深是"活下来"
-的前提，不该让 RL 去学。
+**为什么偏航也要查表**：差动推力 → 转向率是强非线性的。实测（`sp_fwd = 0.73`，巡航）：
 
-## 6. 标定数据（`scripts/calibrate.py` 可复现）
+| 差动量 d | 0.15 | 0.29 | 0.45 | 0.60 |
+|---|---|---|---|---|
+| r [rad/s] | 0.093 | 0.168 | 0.196 | 0.210 |
+| u [m/s] | 0.368 | 0.320 | 0.276 | 0.254 |
+
+也就是"d 走到 0.15 就已经拿到 44% 的转向率，最后 25% 要 2–3 倍差动，还要掉速 40%"。
+如果直接把 `a_N` 当差动量用，2 维动作箱里有 70% 的行程是"饱和区"，策略在弧线航段上
+要么不转、要么猛转，学不出精细的转向 —— 第一版（`--exp-name ua_dr_300k`）在 arc 上
+RMS 4 m / 成功率 0 就是这么来的。所以 `sim._YAW_DIFF/_YAW_CMD` 存了实测反查表，
+把动作空间抹平成 `|a_N| ∝ r`（实测 a_N = 0.25/0.5/0.75/1.0 → r = 0.054/0.104/0.162/0.207，
+近似线性），`R_MAX = 0.21` 就是满指令下的转向率。
+
+反查表给的是**绝对 setpoint**，不能按 `sp_fwd` 等比缩放：域随机化把推力权限压到 0.3 时
+`sp_fwd` 只有 0.2，再乘个比例差动量就只剩 0.15，车几乎转不动、直接失控退化成"漂到
+|e|≈9 m 一直挂着"。实测 `thrust_scale=0.35` 时满偏航指令仍有 r = 0.197 rad/s（"一侧停桨"
+的原地转向）。
+
+**为什么必须补偿死区**：setpoint 0.15 只换来 0.025 m/s，到 0.45 才 0.234 m/s。不补偿的话
+策略前 40% 的动作行程是"空挡"，采样效率极低。
+
+### 5.1 观测量从哪来（`nav.py`）
+
+这是本项目与 `auv-sim-sac` 最本质的区别：**传感器不是 Python 里造出来的，是从 Stonefish
+读出来的**。
+
+| 观测量 | 来源 | 说明 |
+|---|---|---|
+| 航向 `psi` | `compass` 通道 0 | Stonefish 罗经直接给 NED 航向 |
+| 偏航率 `r` | `imu_filter` 通道 5 | |
+| 纵向/横向速度 `u, v` | `dvl` 通道 0/1 | **4 束射线真的打到海底平面**，`altitude` 是回波距离 |
+| DVL 有效性 | `dvl` 通道 7 + altitude | status ∈ {0,2} 且 0.8 ≤ alt ≤ 30 m |
+| 深度 `depth` | `ins` 通道 2（压力修正） | 退化路径：`pressure / (ρg)` |
+| 位置 `N, E` | `ins` 通道 0/1 | **惯导积分**（DVL + 压力 + GPS 修正），会漂 |
+| 位置修正 | `aid="usbl"` 时低频加噪 | Stonefish 1.6 没有 USBL，见下 |
+
+Stonefish 1.6 的传感器清单里没有 USBL / 声学定位，也**不能在 .scn 里声明 INS**，所以
+惯导是在 `cpp/sf_gym.cpp` 里用 `mgr_->AddSensor(std::make_unique<sf::INS>(...))` 装的
+（`install_ins()`，连接场景里的 dvl/pressure/gps）。位置修正有三种模式：
+
+* `aid="ins"`：直接用惯导解算的位置（有真实漂移，最接近工程实际）；
+* `aid="usbl"`（默认）：在惯导位置上叠加 `usbl_noise` 并按 `usbl_rate` 低频输出，
+  等效于外部 USBL 修正 —— **这是对"不存在的那颗传感器"的建模**，不是 Stonefish 给的；
+* `aid="none"`：不做位置修正，只靠 DVL + 罗经航位推算。
+
+Python 侧（`nav.py`）只做三件事：**丢包**（`dvl_dropout`，以及底锁失效时自动无效）、
+**额外噪声**（质量档位 degraded/severe 才加）、**定位中断**（`usbl_blackout`），并输出
+可信度指标（DVL 有效性、距上次定位时间、离底高度）供策略使用。
+
+## 6. 标定数据（`scripts/calibrate.py` 可复现，欠驱动版）
 
 z = 20 m，fps = 100，跑 20 s 取后半段平均。
 
@@ -137,29 +194,30 @@ z = 20 m，fps = 100，跑 20 s 取后半段平均。
 
 | setpoint | 0.00 | 0.10 | 0.15 | 0.20 | 0.25 | 0.30 | 0.35 | 0.45 | 0.60 | 0.75 | 1.00 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| u [m/s] | 0.003 | 0.008 | 0.015 | 0.024 | 0.036 | 0.052 | 0.070 | 0.124 | 0.245 | 0.433 | 0.663 |
+| u [m/s] | 0.001 | 0.010 | 0.025 | 0.048 | 0.077 | 0.117 | 0.154 | 0.234 | 0.360 | 0.467 | 0.633 |
 
-**B. 动作层**（经过反查表）：`a_T = −1/0/0.5/1` → `u = −0.001/0.464/0.550/0.628 m/s`。
+**B. 动作层**（经过反查表）：`a_T = −1/0/0.5/1` → `u = 0.001/0.457/0.553/0.640 m/s`。
 
-**C. 差动偏航**（巡航 setpoint 0.78，基线 u = 0.470）
+**C. 差动偏航**（巡航 setpoint 0.78，基线 u ≈ 0.47）
 
 | d | 0.00 | 0.10 | 0.25 | 0.50 | 0.75 | 1.00 |
 |---|---|---|---|---|---|---|
-| r [rad/s] | +0.003 | +0.069 | +0.153 | +0.198 | +0.216 | +0.232 |
-| u [m/s] | 0.470 | 0.405 | 0.338 | 0.244 | 0.220 | 0.197 |
-| v [m/s] | −0.004 | −0.091 | −0.150 | −0.133 | −0.128 | −0.121 |
+| r [rad/s] | −0.004 | +0.063 | +0.147 | +0.196 | +0.213 | +0.231 |
+| u [m/s] | 0.489 | 0.428 | 0.356 | 0.275 | 0.253 | 0.227 |
+| v [m/s] | +0.010 | −0.091 | −0.159 | −0.164 | −0.166 | −0.162 |
 
-满差动 `r_max ≈ 0.23 rad/s`，同时**掉速到 42%** 并产生 −0.12 m/s 的侧滑——这些都是旧
-Python 模型里没有、但真实存在的耦合。
+满差动 `r_max ≈ 0.23 rad/s`，同时**掉速到 46%** 并产生 −0.16 m/s 的侧滑 —— 这些都是旧
+Python 模型里没有、但真实存在的耦合（`env._authority_cap` 用 0.23 这个实测值）。
 
-**D. 垂向**：heave `+1/+0.5/+0.25/0/−0.5/−1` → `vz = −0.455/−0.127/+0.012/+0.067/+0.231/+0.505 m/s`，
-死区约 0.22（`_HEAVE_DEADBAND`）。
+**D. 垂向**：heave `+1/+0.5/+0.25/0/−0.5/−1` → `vz = −0.510/−0.244/−0.129/−0.086/+0.111/+0.449 m/s`，
+死区约 0.22（`_HEAVE_DEADBAND`）。注意 heave = 0 时仍有 −0.086 m/s 的爬升，所以定深环
+必须带积分项（`depth_ki = 0.4`），否则会有 0.1–0.2 m 的静差。
 
-**E. 无指令漂移**：巡航 60 s，`v = +0.011 m/s`、`r = −0.028 rad/s`（−1.63 °/s）。
+**E. 无指令漂移**：巡航 60 s，`v = +0.005 m/s`、`r = −0.004 rad/s`（−0.21 °/s）。
 推进器不一致带来的真实漂移，旧项目用 `sway_bias` 手工伪造过。
 
-**F. 深度 PD**：指令 20 → 15 m，20 s 内收敛到 15.03 m，无超调振荡；巡航与满推都能把
-20 m 稳在 ±0.01 m。
+**F. 深度 PID**：指令 20 → 15 m，20 s 内收敛到 15.03 m；巡航 / 满推下 40 s 内稳到
+20.00 m（带积分），误差带 ±0.05 m。
 
 ## 7. 性能
 
@@ -175,7 +233,7 @@ Python 模型里没有、但真实存在的耦合。
 瓶颈分析：
 
 - 去掉**所有传感器**：112 µs/步，几乎没变 → 瓶颈不是传感器，是 Bullet 多体 + 浮力体积
-  查询 + 5 个推进器的转子/流体动力学。
+  查询 + 推进器转子/流体动力学 + DVL 的 4 束射线（加了真传感器后比原来慢 20%）。
 - 降到 50 Hz（dt=0.02）：207 µs/步，**更慢**，且动力学明显失真（满推 20 s 只走 7.05 m）。
   Bullet 的接触/浮力对步长敏感，100 Hz 是这套场景的甜点。
 - Python 侧每控制步 1.18 ms 里有 ~1.04 ms 是物理（10 × 103.8 µs），剩下 0.14 ms 是
@@ -240,7 +298,8 @@ inline std::vector<std::unique_ptr<HeadlessApp>>& graveyard() {
 1. **并行采样**：`SubprocVecEnv` + 多进程，每个进程一个世界。理论上线性加速到 CPU 核数
    （物理是 CPU-bound，SAC 反向传播在 GPU 上不冲突）。
 2. **海流**：`Ocean::EnableVelocityFields()` + `sf::OceanCurrent`，比在观测里加噪声真实。
-3. **更多动作维度**：现在第 5 个推进器（Sway）没用；加进来可以学侧向保持。
+3. **更丰富的欠驱动控制**：现在只有纵向合力 + 差动偏航两个输入；可以再加"艉舵角"这类
+   真正的欠驱动输入，考察策略对非完整约束的处理。
 4. **换机器人**：改 `scenarios/*.scn` + 重跑 `calibrate.py` 更新 `SPEED_TABLE`/`U_MAX`/
    `r_max`，其余代码不动（`reset()` 里的机器人名可配）。
 5. **视觉/声呐**：Stonefish 有 sonar/camera 传感器，瓶颈会从物理变成渲染——那时候就得

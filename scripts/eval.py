@@ -30,7 +30,30 @@ class _Shim:
         self.single_action_space = env.action_space
 
 
-def load_actor(path: str, env, device="cpu") -> Actor:
+class NpActor:
+    """纯 numpy 的确定性 actor（与部署节点 ros2/auv_sf_track_node.py 的 NpActor 同构）。
+
+    给 `scripts/export_npz.py` 导出的 .npz 用，好处是不依赖 torch，谁都能跑。
+    """
+
+    def __init__(self, path: str):
+        z = np.load(path)
+        self.w1, self.b1 = z["fc1.weight"], z["fc1.bias"]
+        self.w2, self.b2 = z["fc2.weight"], z["fc2.bias"]
+        self.wm, self.bm = z["fc_mean.weight"], z["fc_mean.bias"]
+        self.scale, self.bias = z["action_scale"], z["action_bias"]
+        self.meta = {k: z[k] for k in z.files if k.startswith(("yaw_", "speed_table", "depth_k", "u_", "d_", "heave_", "r_max", "n_thrusters"))}
+
+    def act(self, obs: np.ndarray) -> np.ndarray:
+        h = np.maximum(obs @ self.w1.T + self.b1, 0.0)
+        h = np.maximum(h @ self.w2.T + self.b2, 0.0)
+        return np.tanh(h @ self.wm.T + self.bm) * self.scale + self.bias
+
+
+def load_actor(path: str, env, device="cpu"):
+    """`*.npz` → NpActor；其它（cleanrl checkpoint）→ torch Actor。"""
+    if str(path).endswith(".npz"):
+        return NpActor(path)
     ck = torch.load(path, map_location=device, weights_only=False)
     actor = Actor(_Shim(env)).to(device)
     actor.load_state_dict(ck["actor"])
@@ -38,10 +61,12 @@ def load_actor(path: str, env, device="cpu") -> Actor:
     return actor
 
 
-@torch.no_grad()
-def act(actor: Actor, obs: np.ndarray) -> np.ndarray:
-    mean, _ = actor(torch.as_tensor(obs, dtype=torch.float32).unsqueeze(0))
-    a = torch.tanh(mean)[0]
+def act(actor, obs: np.ndarray) -> np.ndarray:
+    if isinstance(actor, NpActor):
+        return actor.act(np.asarray(obs, dtype=np.float64)).astype(np.float32)
+    with torch.no_grad():
+        mean, _ = actor(torch.as_tensor(obs, dtype=torch.float32).unsqueeze(0))
+        a = torch.tanh(mean)[0]
     return (a * actor.action_scale + actor.action_bias).cpu().numpy()
 
 

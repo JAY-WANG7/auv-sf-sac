@@ -107,9 +107,13 @@ class NpActor:
         self.speeds = np.asarray(d["speed_table_speed"], float)        # 稳态航速 [m/s]
         self.setpoints = np.asarray(d["speed_table_setpoint"], float)  # 对应原始 setpoint
         self.d_max = float(d["d_max_setpoint"])
+        self.yaw_cmd_tab = np.asarray(d["yaw_cmd_table"], float)
+        self.yaw_diff_tab = np.asarray(d["yaw_diff_table"], float)
+        self.yaw_diff_ref = float(d["yaw_diff_ref"])
         self.heave_deadband = float(d["heave_deadband"])
         self.depth_kp = float(d["depth_kp"])
         self.depth_kd = float(d["depth_kd"])
+        self.depth_ki = float(d["depth_ki"]) if "depth_ki" in d else 0.0
 
     def act(self, obs: np.ndarray) -> np.ndarray:
         h = np.maximum(obs.astype(np.float32) @ self.w1.T + self.b1, 0.0)
@@ -180,6 +184,7 @@ class AUVSFTrackNode(Node):
         self.px = self.py = self.pz = 0.0
         self.w_down = 0.0
         self._depth_now = 0.0
+        self._depth_integ = 0.0
         self.depth_target = None
         self.log_rows = []
         self._t_wait = -1.0
@@ -341,7 +346,7 @@ class AUVSFTrackNode(Node):
 
     # ------------------------------------------------------------------ #
     def _act_to_setpoints(self, a: np.ndarray):
-        """动作 → 5 个归一化 setpoint。与 sim.py 的 StonefishAUV.command 逐行等价。"""
+        """动作 → 4 个归一化 setpoint。与 sim.py 的 StonefishAUV.command 逐行等价。"""
         t = float(np.clip(a[0], -1.0, 1.0)) * self.a.thrust_scale
         # +1 -> u_max, 0 -> u_cruise, -1 -> 停车（两段线性）
         if t >= 0.0:
@@ -350,18 +355,26 @@ class AUVSFTrackNode(Node):
             u_des = self.actor.u_cruise * (1.0 + t)
         sp_fwd = self.actor.speed_to_setpoint(u_des)
 
-        d = float(np.clip(a[1], -1.0, 1.0)) * self.actor.d_max * self.a.yaw_scale
+        # 偏航：|a_N| → 差动量走标定反查表（非线性补偿），让动作与转向率近似线性
+        a_n = float(np.clip(np.clip(a[1], -1.0, 1.0) * self.a.yaw_scale, -1.0, 1.0))
+        d = float(np.interp(abs(a_n), self.actor.yaw_cmd_tab, self.actor.yaw_diff_tab))
+        d = math.copysign(d * (sp_fwd / self.actor.yaw_diff_ref), a_n) if a_n != 0.0 else 0.0
+        d = float(np.clip(d, -1.0, 1.0))
+
         port = -(sp_fwd + d)          # 负 setpoint = 前进推力
         stbd = -(sp_fwd - d)
 
-        # 深度 PD：偏深要上浮 → 正 setpoint（Stonefish 实测 +1 = 上浮），再过死区
+        # 深度 PID：偏深要上浮 → 正 setpoint（Stonefish 实测 +1 = 上浮），再过死区。
+        # 欠驱动版把横向推进器删掉了，垂向这一对只做定深辅助环，不占策略动作维度。
         err = self._depth_now - self.depth_target
-        hv = self.actor.depth_kp * err + self.actor.depth_kd * self.w_down
+        self._depth_integ = float(np.clip(self._depth_integ + err / max(self.a.rate, 1e-6), -3.0, 3.0))
+        hv = (self.actor.depth_kp * err + self.actor.depth_kd * self.w_down
+              + self.actor.depth_ki * self._depth_integ)
         hv = float(np.clip(hv, -1.0, 1.0))
         if abs(hv) > 1e-3:
             hv = math.copysign(self.actor.heave_deadband
                                + (1.0 - self.actor.heave_deadband) * abs(hv), hv)
-        sp = np.array([port, stbd, hv, hv, 0.0], float)
+        sp = np.array([port, stbd, hv, hv], float)   # 4 个推进器：无横向推进器
         return np.clip(sp, -1.0, 1.0), hv
 
     # ------------------------------------------------------------------ #

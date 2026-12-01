@@ -25,6 +25,12 @@
 		<look name="propeller" rgb="0.8 0.6 0.2" roughness="0.3" metalness="0.8"/>
 	</looks>
 
+	<static name="Seabed" type="plane">
+		<material name="Rock"/>
+		<look name="yellow"/>
+		<world_transform rpy="0.0 0.0 0.0" xyz="0.0 0.0 25.0"/>
+	</static>
+
 <robot name="girona500" fixed="false" self_collisions="false">
 		<ros_publisher thrusters="/girona500/thruster_states"/>
 		<ros_subscriber thrusters="/girona500/thruster_setpoints"/>
@@ -139,7 +145,7 @@
 				<dimensions radius="0.13" height="0.6"/>
 				<origin rpy="0.0 0.0 0.0" xyz="0.0 0.0 0.0"/>
 				<material name="Neutral"/>
-				<mass value="70.0"/>
+				<mass value="64.9"/>
 				<look name="manipulator"/>
 				<compound_transform rpy="0.0 1.571 0.0" xyz="-0.099 0.0 0.361"/>
 			</internal_part>
@@ -166,35 +172,49 @@
 		<sensor name="dynamics" type="odometry" rate="30.0">
 			<link name="Vehicle"/>
 			<origin rpy="0.0 0.0 0.0" xyz="0.0 0.0 0.0"/>
-					<ros_publisher topic="/girona500/odometry"/>
+							<ros_publisher topic="/girona500/odometry"/>
 		</sensor>
 
 		<sensor name="pressure" type="pressure" rate="5.0">
 			<link name="Vehicle"/>
 			<origin rpy="0.0 0.0 0.0" xyz="-0.48 0.35 -0.4"/>
 			<noise pressure="5.0"/>
-					<ros_publisher topic="/girona500/pressure"/>
+							<ros_publisher topic="/girona500/pressure"/>
+		</sensor>
+
+		<sensor name="dvl" type="dvl" rate="10.0">
+			<link name="Vehicle"/>
+			<origin rpy="0.0 0.0 0.0" xyz="0.0 0.0 0.45"/>
+			<specs beam_angle="30.0" beam_positive_z="true"/>
+			<range velocity="3.0 3.0 3.0" altitude_min="0.8" altitude_max="30.0"/>
+			<noise velocity="0.01" altitude="0.02"/>
+		</sensor>
+
+		<sensor name="compass" type="compass" rate="20.0">
+			<link name="Vehicle"/>
+			<origin rpy="0.0 0.0 0.0" xyz="0.0 0.0 0.0"/>
+			<noise heading="0.01"/>
 		</sensor>
 
 		<sensor name="acc" type="accelerometer" rate="100.0">
 			<history samples="1000"/>
 			<link name="Vehicle"/>
 			<origin rpy="0.0 0.0 0.0" xyz="0.0 0.0 0.0"/>
-					<ros_publisher topic="/girona500/accelerometer"/>
+							<ros_publisher topic="/girona500/accelerometer"/>
 		</sensor>
 -
 		<sensor name="imu_filter" type="imu" rate="20.0">
 			<history samples="1000"/>
 			<link name="Vehicle"/>
 			<origin rpy="0.0 0.0 0.0" xyz="0.0 0.0 0.0"/>
-					<ros_publisher topic="/girona500/imu"/>
+							<ros_publisher topic="/girona500/imu"/>
 		</sensor>
 
 		<sensor name="gps" type="gps" rate="1.0">
 			<link name="Vehicle"/>
 			<origin rpy="0.0 0.0 0.0" xyz="-0.54 -0.35 -0.74"/>
 			<noise ned_position="0.5"/>
-					<ros_publisher topic="/girona500/gps"/>
+							<ros_publisher topic="/girona500/gps"/>
 		</sensor>
 
 		<actuator name="ThrusterSurgePort" type="thruster">
@@ -281,26 +301,6 @@
 			</thrust_model>
 		</actuator>
 
-		<actuator name="ThrusterSway" type="thruster">
-			<link name="Vehicle"/>
-			<origin rpy="0.0 3.1416 1.571" xyz="-0.0627 0.0307 -0.021"/>
-			<specs max_setpoint="${1000.0/60.0*2.0*pi}" inverted_setpoint="true" normalized_setpoint="true"/>
-			<propeller diameter="0.18" right="true">
-				<mesh filename="/home/jay-wang/stonefish/Tests/Data/propeller.obj" scale="1.0" />
-				<material name="Neutral" />
-				<look name="propeller" />
-			</propeller>
-			<rotor_dynamics type="mechanical_pi">
-				<!-- <rotor_inertia value="0.05"/> -->
-				<kp value="1.0"/>
-				<ki value="0.5"/>
-				<ilimit value="2.0"/>
-			</rotor_dynamics>
-			<thrust_model type="fluid_dynamics">
-				<thrust_coeff forward="0.48" reverse="0.48"/>
-				<torque_coeff value="0.05"/>
-			</thrust_model>
-		</actuator>
 		
 		<world_transform rpy="0.0 0.0 0.0" xyz="0.0 0.0 20.0"/>
 	</robot>

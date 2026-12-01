@@ -53,7 +53,7 @@ cd <仓库根>
 ```
 
 节点做四件事：把观测拼成和训练完全一样的 102 维（12 基础 + 3 前视 + 2 上一动作，×6 帧历史），
-用 numpy 跑 Actor，把动作按训练时的映射变成 5 个推进器 setpoint 发到 `/girona500/thruster_setpoints`，
+用 numpy 跑 Actor，把动作按训练时的映射变成 4 个推进器 setpoint（欠驱动版没有横向推进器） 发到 `/girona500/thruster_setpoints`，
 再把航线/轨迹/车体/误差连线/文字打成 `MarkerArray` 发到 `/auv_sf/markers`（5 Hz）。
 
 | 参数 | 默认 | 说明 |

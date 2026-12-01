@@ -27,7 +27,7 @@ source /opt/ros/jazzy/setup.bash
 source "${ROS_WS:-$HOME/ros2_sf}/install/setup.bash"
 
 SCN=${SCN:-$PWD/scenarios/girona500auv_demo.scn}
-POL=${POL:-models/sf_sac_dr_300k.npz}
+POL=${POL:-models/ua_sf_sac_150k.npz}
 SF_DIR=${SF_DIR:-$HOME/stonefish/Library}
 GUI=${GUI:-0}
 QUALITY=${QUALITY:-medium}

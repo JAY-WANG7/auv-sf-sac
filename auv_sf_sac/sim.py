@@ -2,33 +2,34 @@
 
 职责只有三件事，别的都交给 env.py：
 
-1. **把"归一化动作"翻译成 5 个推进器的 setpoint**，并补偿实测定出来的死区；
-2. **深度保持**（车体负浮力，不控就慢慢下沉；4 个垂直推进器做 PD）；
-3. **把 Stonefish 的世界系状态换算成体轴速度** (u, v, r) 与深度/航向。
+1. **把"归一化动作"翻译成 4 个推进器的 setpoint**（纵向两桨 + 垂向两桨），并补偿实测
+   定出来的两个非线性：航速死区、差动 → 转向率的饱和；
+2. **深度保持**（配平到近中性后仍有 −0.09 m/s 的残余爬升，靠垂向两桨的 PID 压住）；
+3. **读 Stonefish 的传感器**并把世界系速度换算成体轴 (u, v, r) 与深度/航向。
 
-为什么动作不是直接给 5 个推进器：Girona500 的 5 个推进器是"2 纵向 + 2 垂向 +
-1 横向"的过驱动构型，扩散到 5 维动作空间会让 SAC 多学 3 个几乎不用的维度，
-而且横向推进器在跟踪任务里只会添乱。这里沿用 auv-sim-sac 的 2 维动作语义
-[推力, 偏航]，把垂向交给内部 PD、横向固定 0，两个项目因此逐项可比。
+平台是**欠驱动**的：横向推进器 `ThrusterSway` 已经从场景里删掉，水平面 3 自由度只剩
+"纵向合力 + 差动偏航力矩"两个输入，横向速度 v 只能由转向耦合产生（满差动时 ≈ −0.16 m/s）。
+垂向两桨不占动作维度，只由内部 PID 驱动（相当于真实 AUV 的深度自动驾驶仪）。
 
-实测标定（scenarios/girona500_train.scn，fps=100，深度 20 m，见 scripts/calibrate.py）：
+实测标定（`scenarios/girona500_underactuated.scn`，fps = 100，深度 20 m，见 `scripts/calibrate.py`）：
 
-    纵向 setpoint -> 稳态航速        偏航差动 d -> 稳态转向率 r
-    0.15 -> 0.013 m/s                0.10 -> 0.053 rad/s
-    0.25 -> 0.037 m/s                0.25 -> 0.125 rad/s
-    0.32 -> 0.065 m/s                0.50 -> 0.221 rad/s
-    0.50 -> 0.193 m/s                0.75 -> 0.244 rad/s
-    0.75 -> 0.442 m/s                1.00 -> 0.305 rad/s
-    1.00 -> 0.679 m/s
+    纵向 setpoint -> 稳态航速        差动 d -> 转向率 r（巡航 sp 0.73）
+    0.15 -> 0.025 m/s                0.15 -> 0.093 rad/s
+    0.25 -> 0.077 m/s                0.29 -> 0.168 rad/s
+    0.35 -> 0.154 m/s                0.45 -> 0.196 rad/s
+    0.45 -> 0.234 m/s                0.60 -> 0.210 rad/s
+    0.60 -> 0.360 m/s
+    0.75 -> 0.467 m/s
+    1.00 -> 0.633 m/s
 
 两个结论直接决定了下面的实现：
 
-* **纵向有明显死区**：|setpoint| < 0.32 时推力抵不过阻力，几乎不动。若把动作
-  线性映到 setpoint，一半动作空间是废的，策略学不到东西。所以先把动作映成
-  "期望航速"，再用上表的反函数取 setpoint。
-* **偏航权限只有自己写的 6-DOF 模型（N_max=3.0 → ~0.4 rad/s）的 1/1.5~1/8**，
-  这也正是 auv-sim-sac 的 dr_weak 档要覆盖弱权限的原因；现在不再需要"猜"，
-  因为训练就在这个权限上做。
+* **纵向有明显死区**：setpoint < 0.45 时推力抵不过阻力。若把动作线性映到 setpoint，
+  一半动作空间是废的。所以先把动作映成"期望航速"，再用上表的反函数取 setpoint。
+* **偏航链路是饱和的**：差动 0.15 就拿到 44% 的转向率，最后 25% 要 2–3 倍差动还要掉速
+  40%。所以偏航动作也查表（`_YAW_CMD/_YAW_DIFF`），把它抹平成 `|a_N| ∝ 转向率`。
+* **真实的转向权限**（0.21 rad/s）只有自己写的 6-DOF 模型（~0.4 rad/s）的一半，这正是
+  `auv-sim-sac` 的 dr_weak 档想覆盖的情形；现在不用猜，训练就在这个权限上做。
 """
 
 from __future__ import annotations
@@ -46,22 +47,33 @@ __all__ = ["StonefishAUV", "U_MAX", "DEFAULT_SCENARIO", "SPEED_TABLE"]
 # --------------------------------------------------------------------------- #
 _PKG = _FsPath(__file__).resolve().parent
 _ROOT = _PKG.parent
-DEFAULT_SCENARIO = _ROOT / "scenarios" / "girona500_train.scn"
+DEFAULT_SCENARIO = _ROOT / "scenarios" / "girona500_underactuated.scn"
 
 # 实测：满推力稳态航速 [m/s]
-U_MAX = 0.68
+U_MAX = 0.633
 # (setpoint, 稳态航速) —— 单调表，用于死区补偿取反
+# 数据来自 scripts/calibrate.py 的 A 段（欠驱动版：4 推进器、中性浮力配平）
 SPEED_TABLE = (
     (0.00, 0.000),
-    (0.15, 0.013),
-    (0.25, 0.037),
-    (0.32, 0.065),
-    (0.50, 0.193),
-    (0.75, 0.442),
-    (1.00, 0.680),
+    (0.10, 0.010),
+    (0.15, 0.025),
+    (0.20, 0.048),
+    (0.25, 0.077),
+    (0.30, 0.117),
+    (0.35, 0.154),
+    (0.45, 0.234),
+    (0.60, 0.360),
+    (0.75, 0.467),
+    (1.00, 0.633),
 )
 
-_DT_MAX_SETPOINT = 1.0          # 偏航差动上限
+_DT_MAX_SETPOINT = 1.0          # 偏航差动上限（原始 setpoint 空间，标定用）
+R_MAX = 0.21                    # [rad/s] 巡航航速、满偏航指令下的稳态转向率（实测量）
+# 差动推力 → 转向率是强非线性的：巡航时 d=0.15 就拿到 44% 的转向率，最后 25% 需要
+# 2–3 倍的差动。这里直接存实测的反查表，把动作空间抹平成"|a_N| ∝ 转向率"。
+_YAW_CMD = (0.0, 0.25, 0.50, 0.75, 1.0)
+_YAW_DIFF = (0.0, 0.09, 0.17, 0.27, 0.55)   # 对应 sp_fwd = 0.73 时的差动量
+_YAW_DIFF_REF = 0.73                        # 上表对应的巡航 setpoint
 _HEAVE_DEADBAND = 0.22          # 垂向推进器死区（|setpoint| 低于此值几乎不出力）
 
 
@@ -98,8 +110,8 @@ class StonefishAUV:
         print(auv.state())
 
     `thrust_cmd` / `yaw_cmd` 都是 [-1, 1]，语义与 auv-sim-sac 的 2 维动作一致：
-    thrust_cmd = +1 → 满速前进（0.68 m/s），0 → 巡航速度的一半，-1 → 停车；
-    yaw_cmd = ±1 → 满差动（约 0.30 rad/s）。
+    thrust_cmd = +1 → 满速前进（0.63 m/s），0 → 巡航速度（0.45 m/s），-1 → 停车；
+    yaw_cmd = ±1 → 满差动（实测约 0.23 rad/s）。
     """
 
     def __init__(self,
@@ -108,8 +120,10 @@ class StonefishAUV:
                  robot_name: str = "girona500",
                  data_path: str | os.PathLike | None = None,
                  parser_log: str | os.PathLike | None = None,
-                 depth_kp: float = 0.55,
-                 depth_kd: float = 1.20,
+                 depth_kp: float = 1.50,
+                 depth_kd: float = 2.00,
+                 depth_ki: float = 0.40,
+                 ins_rate: float = 20.0,
                  u_cruise: float = 0.45,
                  verbose: bool = False):
         from ._sf_gym import StonefishSim   # 延迟导入：没编译时报错更清楚
@@ -122,7 +136,10 @@ class StonefishAUV:
         self.u_cruise = float(u_cruise)
         self.depth_kp = float(depth_kp)
         self.depth_kd = float(depth_kd)
+        self.depth_ki = float(depth_ki)
         self.target_depth = 20.0
+        self._depth_integ = 0.0
+        self.ins_rate = float(ins_rate)
 
         self.sim = StonefishSim(
             self.scenario,
@@ -136,6 +153,37 @@ class StonefishAUV:
                                 for i in range(self.sim.num_thrusters)}
         self.n_thrusters = self.sim.num_thrusters
         self._cmd = np.zeros(self.n_thrusters)
+        # 推进器按名字解析，缺哪个就禁用哪一路（横向推进器已被物理删除）
+        def _idx(suffix):
+            for name, i in self._thruster_index.items():
+                if name.endswith("/" + suffix):
+                    return i
+            return -1
+        self._i_port = _idx("ThrusterSurgePort")
+        self._i_stbd = _idx("ThrusterSurgeStarboard")
+        self._i_hb = _idx("ThrusterHeaveBow")
+        self._i_hs = _idx("ThrusterHeaveStern")
+        if self._i_port < 0 or self._i_stbd < 0:
+            raise RuntimeError("场景里缺少纵向推进器 ThrusterSurgePort/Starboard")
+
+        # 惯导（Stonefish 1.6 无法在 .scn 里声明 INS，只能在 C++ 里装）
+        self._sensor_names = {self.sim.sensor_name(i) for i in range(self.sim.num_sensors)}
+        robot = robot_name
+        self.has_ins = False
+        if any(n.endswith("/dvl") for n in self._sensor_names):
+            try:
+                self.sim.install_ins(
+                    f"{robot}/ins",
+                    f"{robot}/dvl" if f"{robot}/dvl" in self._sensor_names else "",
+                    f"{robot}/pressure" if f"{robot}/pressure" in self._sensor_names else "",
+                    f"{robot}/gps" if f"{robot}/gps" in self._sensor_names else "",
+                    self.ins_rate)
+                self.has_ins = f"{robot}/ins" in {
+                    self.sim.sensor_name(i) for i in range(self.sim.num_sensors)}
+            except Exception as exc:              # 无 DVL 的场景不装惯导
+                if verbose:
+                    print(f"[StonefishAUV] INS 未安装: {exc}")
+        self._sensor_names = {self.sim.sensor_name(i) for i in range(self.sim.num_sensors)}
 
         if verbose:
             print(f"[StonefishAUV] {self.scenario} @ {self.fps:g} Hz, "
@@ -162,6 +210,33 @@ class StonefishAUV:
         }
 
     # ------------------------------------------------------------------ #
+    # 传感器（全部来自 Stonefish 的物理仿真，不是 Python 噪声模型）
+    # ------------------------------------------------------------------ #
+    def sensors(self) -> dict:
+        """读一帧 Stonefish 传感器（DVL / 罗经 / 压力 / IMU / 惯导）。
+
+        返回的 dict 里所有键都可能缺失（场景里没装该传感器），调用方需自行兜底。
+        通道定义：
+          dvl     = [vx, vy, vz, altitude, water_vx, water_vy, water_vz, status]  (体轴系, m/s, m)
+          compass = [yaw]                                                         (rad, NED)
+          pressure= [Pa]
+          imu     = [roll, pitch, yaw, wx, wy, wz, ax, ay, az]
+          ins     = [N, E, D, altitude, lat, lon, vx, vy, vz, roll, pitch, yaw, p, q, r, ax, ay, az]
+        """
+        out = {}
+        for key, suffix in (("dvl", "/dvl"), ("compass", "/compass"),
+                            ("pressure", "/pressure"), ("imu", "/imu_filter"),
+                            ("ins", "/ins")):
+            name = next((n for n in self._sensor_names if n.endswith(suffix)), None)
+            if name is None:
+                continue
+            try:
+                out[key] = self.sim.sensor_sample(name)
+            except Exception:
+                pass
+        return out
+
+    # ------------------------------------------------------------------ #
     # 控制
     # ------------------------------------------------------------------ #
     def command(self, thrust_cmd: float, yaw_cmd: float,
@@ -186,20 +261,48 @@ class StonefishAUV:
         u_des = u_des * float(np.clip(thrust_scale, 0.05, 2.0))
         sp_fwd = _speed_to_setpoint(u_des)
 
-        d = float(np.clip(yaw_cmd, -1.0, 1.0)) * _DT_MAX_SETPOINT
-        d *= float(np.clip(yaw_scale, 0.05, 2.0))
-        # 负 setpoint = 前进，所以前进时两个纵向推进器都是负值
-        port = -(sp_fwd + d)
-        stbd = -(sp_fwd - d)
+        # 偏航指令 = **期望转向率**（|a_N| ∝ r）。差动曲线是标定出来的非线性反查表，
+        # 再按当前推力大小等比例缩放（推得越快，可用的差动余量越大）。
+        a_n = float(np.clip(yaw_cmd, -1.0, 1.0)) * float(np.clip(yaw_scale, 0.05, 2.0))
+        a_n = float(np.clip(a_n, -1.0, 1.0))
+        # 注意：差动量是**绝对 setpoint**，不能按 sp_fwd 等比缩放 —— 域随机化把推力权限
+        # 压到 0.3 时 sp 只有 0.2，再乘个比例就几乎转不动了，策略会直接失控。
+        d = float(np.interp(abs(a_n), _YAW_CMD, _YAW_DIFF))
+        d = math.copysign(d, a_n) if a_n != 0.0 else 0.0
+        d = float(np.clip(d, -1.0, 1.0))
 
-        # 深度 PD：深度偏深（depth > target）要上浮 -> 正 setpoint（实测 +1 = 上浮）
-        err = st["depth"] - depth_target
-        hv = self.depth_kp * err + self.depth_kd * st["vz"]
+        return self._apply(sp_fwd, d, depth_cmd=depth_target)
+
+    # ------------------------------------------------------------------ #
+    def _heave(self, depth_target: float) -> float:
+        """深度辅助环（PID）：深度偏深（depth > target）要上浮 -> 正 setpoint（+1 = 上浮）。
+
+        这不是策略的输出维度，只是让三自由度平面假设在物理上成立
+        （相当于真实 AUV 的定深自动驾驶仪）。积分项用来吃掉配平误差与巡航俯仰带来的静差。
+        """
+        st = self.state()
+        err = st["depth"] - float(depth_target)
+        self._depth_integ = float(np.clip(self._depth_integ + err * self.dt, -3.0, 3.0))
+        hv = (self.depth_kp * err + self.depth_kd * st["vz"]
+              + self.depth_ki * self._depth_integ)
         hv = float(np.clip(hv, -1.0, 1.0))
         if abs(hv) > 1e-3:                       # 死区补偿：要么不出力，要么越过死区
             hv = math.copysign(_HEAVE_DEADBAND + (1.0 - _HEAVE_DEADBAND) * abs(hv), hv)
+        return hv
 
-        cmd = np.array([port, stbd, hv, hv, 0.0], dtype=np.float64)
+    def _apply(self, sp_fwd: float, diff: float, depth_cmd: float | None = None) -> np.ndarray:
+        """把 (正向前进 setpoint, 差动量) 落到推进器上，深度环自动接管垂向。"""
+        depth_target = self.target_depth if depth_cmd is None else float(depth_cmd)
+        hv = self._heave(depth_target)
+        port = -(sp_fwd + diff)
+        stbd = -(sp_fwd - diff)
+        cmd = np.zeros(self.n_thrusters, dtype=np.float64)
+        cmd[self._i_port] = port
+        cmd[self._i_stbd] = stbd
+        if self._i_hb >= 0:
+            cmd[self._i_hb] = hv
+        if self._i_hs >= 0:
+            cmd[self._i_hs] = hv
         self.set_thrusters(np.clip(cmd, -1.0, 1.0))
         return self._cmd.copy()
 
@@ -234,6 +337,7 @@ class StonefishAUV:
               psi: float = 0.0, settle: float = 0.0) -> dict:
         """瞬移复位（Robot::Respawn，不重建世界）。depth 为正 = 水面以下。"""
         self.target_depth = float(depth)
+        self._depth_integ = 0.0
         self.sim.reset(float(x), float(y), float(depth), float(psi))
         self._cmd[:] = 0.0
         if settle > 0.0:

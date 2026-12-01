@@ -36,12 +36,11 @@ def _average(auv: StonefishAUV, seconds: float, sp_port: float, sp_stbd: float,
     n = int(seconds * auv.fps)
     acc = []
     for i in range(n):
-        hv = 0.0
         if keep_depth:
-            st = auv.state()
-            h = 0.55 * (DEPTH - st["depth"]) + 1.20 * st["vz"]
-            hv = float(np.sign(h) * (0.22 + 0.78 * min(abs(h), 1.0))) if abs(h) > 0.22 else 0.0
-        auv.set_thrusters([sp_port, sp_stbd, hv, hv, 0.0])
+            # 直接用 sim.py 的深度辅助环（含积分与死区补偿），保证标定条件与训练一致
+            auv._apply(-(sp_port + sp_stbd) / 2.0, (sp_stbd - sp_port) / 2.0, depth_cmd=DEPTH)
+        else:
+            auv.set_thrusters([sp_port, sp_stbd, 0.0, 0.0])
         auv.step()
         if i > n // 2:            # 只用后半段，避开起步瞬态
             acc.append(auv.state())
@@ -84,18 +83,27 @@ def main():
         r = float(np.mean([a["r"] for a in acc]))
         print(f"{t:11.2f} {0.0:8.2f} {u:9.3f} {r:+10.3f}")
 
-    print("\n== C. 差动偏航 d（围绕巡航 setpoint 0.78 ≈ u 0.45 m/s）-> 转向率 / 掉速 ==")
+    print("\n== C. 偏航：原始差动 d -> 转向率（标定反查表的来源） ==")
     print(f"{'d':>6} {'r [rad/s]':>10} {'u [m/s]':>9} {'横向速度 v':>11}")
     S_CRUISE = 0.78
     base = _average(auv, args.seconds, -S_CRUISE, -S_CRUISE)
     u0 = base["u"]
-    r_max = 0.0
-    for d in (0.0, 0.1, 0.25, 0.5, 0.75, 1.0):
+    for d in (0.0, 0.15, 0.29, 0.45, 0.60, 1.0):
         st = _average(auv, args.seconds, -(S_CRUISE + d), -(S_CRUISE - d))
-        r_max = st["r"]
         print(f"{d:6.2f} {st['r']:+10.3f} {st['u']:9.3f} {st['v']:+11.3f}")
-    print(f"  -> 满差动 r_max = {r_max:+.3f} rad/s（env._authority_cap 用 0.30），"
-          f"u 掉到基线的 {st['u']/max(u0, 1e-6):.0%}")
+    print(f"  -> 差动到 0.6 以上就饱和（{st['r']:+.3f} rad/s），u 掉到基线的 "
+          f"{st['u']/max(u0, 1e-6):.0%}；sim.py 的 _YAW_DIFF 表就是这张表")
+
+    print("\n== C2. 偏航动作 a_N（经反查表）-> 转向率：应该近似线性 ==")
+    print(f"{'a_N':>6} {'r [rad/s]':>10} {'u [m/s]':>9}")
+    for a_n in (0.0, 0.25, 0.5, 0.75, 1.0):
+        auv.reset(x=0.0, y=0.0, depth=DEPTH, psi=0.0)
+        for _ in range(int(args.seconds * auv.fps) // 10):
+            auv.command(0.0, a_n, depth_cmd=DEPTH)
+            auv.step_many(10)
+        st = auv.state()
+        print(f"{a_n:6.2f} {st['r']:+10.3f} {st['u']:9.3f}")
+    print(f"  -> 满指令 {st['r']:+.3f} rad/s ≈ sim.R_MAX")
 
     print("\n== D. 垂向：heave setpoint -> 稳态垂速（+z 向下） ==")
     print(f"{'heave':>6} {'vz [m/s]':>10} {'10 s 上浮 [m]':>14}")
@@ -104,7 +112,7 @@ def main():
         n = int(10 * auv.fps)
         acc = []
         for i in range(n):
-            auv.set_thrusters([0.0, 0.0, hv, hv, 0.0])
+            auv.set_thrusters([0.0, 0.0, hv, hv])
             auv.step()
             if i > n // 2:
                 acc.append(auv.state())

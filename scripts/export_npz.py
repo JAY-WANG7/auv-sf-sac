@@ -10,7 +10,7 @@ conda 环境是 3.10（装不了 rclpy）。所以"训练用 torch / 部署用 n
 
 * **权重**：fc1 / fc2 / fc_mean 的 weight+bias、action_scale、action_bias
 * **动作映射常量**：u_cruise、U_MAX、SPEED_TABLE、d_max_setpoint、heave_deadband、
-  depth_kp、depth_kd —— 直接取自 `auv_sf_sac/sim.py`，保证部署端的"动作 → 5 个
+  depth_kp、depth_kd、depth_ki —— 直接取自 `auv_sf_sac/sim.py`，保证部署端的"动作 → 4 个
   推进器 setpoint"与训练时**逐位相同**。这一步很关键：如果部署节点自己另写一套
   映射，同一个观测就会输出不同推力，闭环表现和评估结果对不上，而且很难查。
 
@@ -77,11 +77,17 @@ def main() -> int:
     d["u_max"] = np.float64(simmod.U_MAX)
     d["d_max_setpoint"] = np.float64(simmod._DT_MAX_SETPOINT)
     d["heave_deadband"] = np.float64(simmod._HEAVE_DEADBAND)
-    d["depth_kp"] = np.float64(0.55)
-    d["depth_kd"] = np.float64(1.20)
-
-    # u_cruise 是构造参数，SPEED_TABLE 里没有；从 StonefishAUV 的默认值取
+    # 深度辅助环的 PID 增益也从 StonefishAUV 的默认值取（改了一处就只有一处）
     sig = inspect.signature(simmod.StonefishAUV.__init__)
+    for key in ("depth_kp", "depth_kd", "depth_ki"):
+        d[key] = np.float64(sig.parameters[key].default)
+    d["n_thrusters"] = np.int64(4)      # 欠驱动版：2 个纵向 + 2 个垂向，无横向推进器
+    # 偏航：|a_N| → 差动量的标定反查表（把动作空间抹平），以及满指令转向率
+    d["yaw_cmd_table"] = np.asarray(simmod._YAW_CMD, dtype=np.float64)
+    d["yaw_diff_table"] = np.asarray(simmod._YAW_DIFF, dtype=np.float64)
+    d["yaw_diff_ref"] = np.float64(simmod._YAW_DIFF_REF)
+    d["r_max"] = np.float64(simmod.R_MAX)
+
     d["u_cruise"] = np.float64(sig.parameters["u_cruise"].default)
 
     # ---- 自检：numpy 前向必须复现 torch ----

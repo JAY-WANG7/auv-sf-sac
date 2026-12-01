@@ -44,6 +44,7 @@
 #include "entities/SolidEntity.h"
 #include "sensors/Sensor.h"
 #include "sensors/ScalarSensor.h"
+#include "sensors/scalar/INS.h"
 #include "actuators/Actuator.h"
 #include "actuators/Thruster.h"
 
@@ -292,6 +293,28 @@ public:
         return out;
     }
 
+    //! Create an INS (dead-reckoning navigation solution) fused with the
+    //! scenario's DVL / pressure / GPS sensors. Stonefish 1.6 has no way to
+    //! declare an INS in the .scn file, so it is built here in C++.
+    void install_ins(const std::string& name = "ins",
+                     const std::string& dvl = "",
+                     const std::string& pressure = "",
+                     const std::string& gps = "",
+                     double rate = 20.0)
+    {
+        if (mgr_->GetSensor(name) != nullptr)
+            return;                                          // already installed
+        auto ins = std::make_unique<INS>(name, Scalar(rate), -1);
+        ins->AttachToSolid(robot_->GetBaseLink(), I4());   // identity mounting
+        if (!dvl.empty())      ins->ConnectDVL(dvl);
+        if (!pressure.empty()) ins->ConnectPressure(pressure);
+        if (!gps.empty())      ins->ConnectGPS(gps);
+        Sensor* created = mgr_->AddSensor(std::move(ins));
+        if (created == nullptr)
+            throw std::runtime_error("Stonefish: could not create INS '" + name + "'");
+        sensors_.push_back(created);
+    }
+
     //! Number of sensors in the scenario.
     size_t num_sensors() const { return sensors_.size(); }
 
@@ -403,6 +426,9 @@ PYBIND11_MODULE(_sf_gym, m)
         .def("state", &sf::StonefishSim::state)
         .def("link_state", &sf::StonefishSim::link_state)
         .def("sensor_sample", &sf::StonefishSim::sensor_sample)
+        .def("install_ins", &sf::StonefishSim::install_ins,
+             py::arg("name") = "ins", py::arg("dvl") = "", py::arg("pressure") = "",
+             py::arg("gps") = "", py::arg("rate") = 20.0)
         .def("thruster_name", &sf::StonefishSim::thruster_name)
         .def_property_readonly("num_thrusters", &sf::StonefishSim::num_thrusters)
         .def_property_readonly("num_links", &sf::StonefishSim::num_links)
