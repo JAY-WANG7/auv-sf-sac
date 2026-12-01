@@ -96,23 +96,52 @@ def draw_offline(d, out=None, gif=None, title="AUV 航迹跟踪（Stonefish ROS 
     rms = float(np.sqrt(np.mean(e ** 2)))
     emax = float(np.max(np.abs(e)))
 
-    fig = plt.figure(figsize=(13.0, 7.6), facecolor=BG)
-    gs = fig.add_gridspec(2, 3, height_ratios=[1.0, 1.25],
-                          left=0.055, right=0.985, top=0.93, bottom=0.075,
-                          hspace=0.30, wspace=0.26)
-    ax = fig.add_subplot(gs[0, :])
-    ax_e = fig.add_subplot(gs[1, 0])
-    ax_u = fig.add_subplot(gs[1, 1])
-    ax_d = fig.add_subplot(gs[1, 2])
+    nx = np.concatenate([m["path"][:, 0], m["x"]])   # 北
+    ey = np.concatenate([m["path"][:, 1], m["y"]])   # 东
+    # 上图按数据纵横比定尺寸（不能硬拉，否则圆弧会被拉扁）
+    aspect = float((ey.max() - ey.min()) / max(1e-6, nx.max() - nx.min()))
+    if aspect <= 0.62:                       # 宽航线（直线为主）：上图满宽 + 下方三栏
+        top_h = 5.2
+        top_w = top_h / aspect
+        if top_w > 11.5:
+            top_w, top_h = 11.5, 11.5 * aspect
+        fig_w = max(top_w + 2.2, 9.0)
+        fig_h = top_h + 3.5
+        fig = plt.figure(figsize=(fig_w, fig_h), facecolor=BG)
+        ax = fig.add_axes([(fig_w - top_w - 0.55) / fig_w, (3.5 + 0.45) / fig_h,
+                           top_w / fig_w, top_h / fig_h])
+        bw = (fig_w - 1.5) / 3.0
+        ax_e = fig.add_axes([0.8 / fig_w, 0.5 / fig_h, bw / fig_w, 2.45 / fig_h])
+        ax_u = fig.add_axes([(0.8 + bw + 0.25) / fig_w, 0.5 / fig_h, bw / fig_w, 2.45 / fig_h])
+        ax_d = fig.add_axes([(0.8 + 2 * (bw + 0.25)) / fig_w, 0.5 / fig_h, bw / fig_w, 2.45 / fig_h])
+    else:                                    # 高/方航线（圆弧、正弦）：左图右三栏竖排
+        col_w, ph, gap = 4.5, 2.05, 0.55
+        fig_w, fig_h = 6.3 + col_w + 2.0, max(3 * ph + 2 * gap + 1.1, 6.0)
+        fig = plt.figure(figsize=(fig_w, fig_h), facecolor=BG)
+        top_w = 6.3
+        top_h = top_w / aspect
+        if top_h > fig_h - 1.1:
+            top_h = fig_h - 1.1
+            top_w = top_h * aspect
+        ax = fig.add_axes([0.55 / fig_w, (fig_h - top_h - 0.85) / fig_h,
+                           top_w / fig_w, top_h / fig_h])
+        x0 = (0.55 + top_w + 1.10) / fig_w
+        y1 = (fig_h - 0.55 - ph) / fig_h
+        ax_e = fig.add_axes([x0, y1, col_w / fig_w, ph / fig_h])
+        ax_u = fig.add_axes([x0, y1 - (ph + gap) / fig_h, col_w / fig_w, ph / fig_h])
+        ax_d = fig.add_axes([x0, y1 - 2 * (ph + gap) / fig_h, col_w / fig_w, ph / fig_h])
 
     # ---------------- 上：俯视图（横轴=北，纵轴=东，60 m 航线横向铺开） ----------------
     _dark(ax)
     ax.plot(m["path"][:, 0], m["path"][:, 1], color=C_PATH, lw=1.8,
             label="参考航线", zorder=2)
     sc = ax.scatter(m["x"], m["y"], c=t, cmap="viridis", s=7, zorder=3, label="轨迹")
-    cb = fig.colorbar(sc, ax=ax, fraction=0.02, pad=0.008)
+    _p = ax.get_position()                      # 色标单独占一条窄轴，避免压到右侧三栏
+    cax = fig.add_axes([_p.x1 + 0.10 / fig_w, _p.y0, 0.16 / fig_w, _p.height])
+    cb = fig.colorbar(sc, cax=cax)
     cb.set_label("t / s", color=FG)
     cb.ax.tick_params(colors=FG, labelsize=7)
+    cb.ax.locator_params(nbins=5)
     cb.outline.set_edgecolor(GRID)
 
     # 每隔若干拍画一条横向偏差连线（RViz 里那条黄线）
@@ -132,13 +161,11 @@ def draw_offline(d, out=None, gif=None, title="AUV 航迹跟踪（Stonefish ROS 
                                  arrowstyle="-|>", mutation_scale=16, lw=2.0,
                                  color=C_VEH, zorder=6))
 
-    nx = np.concatenate([m["path"][:, 0], m["x"]])   # 北
-    ey = np.concatenate([m["path"][:, 1], m["y"]])   # 东
     x0, x1 = float(nx.min()) - 3.0, float(nx.max()) + 3.0
     y0, y1 = float(ey.min()) - 4.0, float(ey.max()) + 3.0
     ax.set_xlim(x0, x1)
     ax.set_ylim(y0, y1)
-    ax.set_box_aspect((y1 - y0) / (x1 - x0))        # 等比例，横向铺满
+    # 画布高度已按数据纵横比给足，这里不再 set_aspect（否则 axes 会缩成小块）
     ax.set_xlabel("北 / m")
     ax.set_ylabel("东 / m")
     ax.set_title(f"{title}    RMS={rms:.2f} m · 最大偏差={emax:.2f} m · 时长={t[-1]:.1f} s",

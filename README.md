@@ -44,7 +44,7 @@
 Python 里 0.45–0.57 m、搬到 Stonefish 里策略却是 1.3–4.1 m，那一段就是 sim2sim 差距。
 现在训练和评估都用同一个 Stonefish 物理，这个差距被消掉了，剩下的误差是纯粹的"策略行不行"。
 
-![训练后的 6 个回合轨迹（蓝=参考航线，彩=实走）](docs/track.png)
+![训练后的 6 个回合轨迹（蓝=参考航线，彩=实走）](figures/track.png)
 
 ## 架构
 
@@ -140,7 +140,7 @@ python scripts/export_npz.py runs/<run>/ua3_dr_300k_step150000.cleanrl_model \
 # 想分开起就照 docs/DEPLOY_RVIZ.md 的三步走
 ```
 
-![RViz 闭环跟踪](docs/rviz_demo.png)
+![RViz 闭环跟踪](figures/rviz_demo.png)
 
 实测（官方 Stonefish 节点 + 本仓库策略节点闭环，欠驱动场景 4 推进器）：**成功 109.5 s，
 横向 RMS 1.08 m**（`eval.py` 同一策略 line 上是 1.14 m，两者对得上）。早前过驱动版本用图形版

@@ -101,9 +101,10 @@ class NpActor:
         self.scale, self.bias = d["action_scale"], d["action_bias"]
         self.obs_dim = int(self.w1.shape[1])
         # 每帧维度：12 基础 + 3 lookahead(可选) + 2 LOS(可选) + 2 上一帧动作
-        self.los_obs = bool(int(z["los_obs"])) if "los_obs" in z.files else False
-        self.los_delta = float(z["los_delta"]) if "los_delta" in z.files else 4.0
-        self.n_frame = 12 + 3 + (2 if self.los_obs else 0) + 2
+        self.los_obs = bool(int(d["los_obs"])) if "los_obs" in d.files else False
+        self.los_delta = float(d["los_delta"]) if "los_delta" in d.files else 4.0
+        self.n_frame = (int(d["n_frame"]) if "n_frame" in d.files
+                        else 12 + 3 + (2 if self.los_obs else 0) + 2)
 
         # 动作映射常量：与训练时 sim.py 里的完全一致
         self.u_cruise = float(d["u_cruise"])
@@ -345,7 +346,7 @@ class AUVSFTrackNode(Node):
             dpsi_l = wrap_pi(_heading_of(tan_l) - self.psi_m)
             out += [self._curvature(s_c) * 20.0, math.sin(dpsi_l), math.cos(dpsi_l)]
 
-        if self.a.los_obs:
+        if self.actor.los_obs:
             psi_path = _heading_of(tan)
             psi_los = psi_path - math.atan2(max(min(e_c, 20.0), -20.0), max(self.actor.los_delta, 0.5))
             dpsi_los = wrap_pi(psi_los - self.psi_m)
@@ -611,6 +612,7 @@ def main():
     if a.los_obs >= 0:
         actor.los_obs = bool(a.los_obs)
         actor.n_frame = 12 + 3 + (2 if actor.los_obs else 0) + 2
+    a.los_obs = int(actor.los_obs)   # 以后一律以 actor 为准
     n_frame = actor.n_frame
     if actor.obs_dim != n_frame * a.history:
         sys.stderr.write(f"[auv_sf_track_node] 观测维度不匹配：策略要 {actor.obs_dim}，"

@@ -122,7 +122,7 @@ RViz 只是一个"看标记"的客户端，标记本身是普通数据，所以�
 matplotlib 在**系统 python3** 里（3.6.3），conda 的 `rl-sf` 里没有——所以绘图脚本用 `/usr/bin/python3` 跑，
 和节点同一个解释器，`--live` 才能直接 `import rclpy`。
 
-上面这张图就是 `--out docs/rviz_matplotlib.png` 直接产出的（同一轮 106.6 s、RMS 1.69 m 的数据）：
+上面这张图就是 `--out figures/rviz_matplotlib.png` 直接产出的（同一轮 106.6 s、RMS 1.69 m 的数据）：
 上半是俯视图（横轴北、纵轴东，绿=航线、按时间上色的轨迹、黄线=横向偏差、箭头=终点航向），
 下半是误差 / 航速 / 深度三条曲线。`--gif` 出的动画是同一个俯视图里车慢慢跑完 60 m（红轨迹长出来）：
 

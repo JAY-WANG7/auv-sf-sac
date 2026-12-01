@@ -40,7 +40,7 @@ AUV_TAU=0 PYTHONPATH=. python -m auv_sf_sac.cleanrl_sac \
    sine    1.60     1.38     2.61   0.536  19.9   109.7   100%
 ```
 
-轨迹（6 回合叠加，蓝=参考航线）：`docs/track.png`。看图能直接看出问题：**弧线一律切内弯**。
+轨迹（6 回合叠加，蓝=参考航线）：`figures/track.png`。看图能直接看出问题：**弧线一律切内弯**。
 
 ## 和别的基线比
 
@@ -96,5 +96,5 @@ v2 比 v1 差，但不是回退：v2 去掉了横向推进器（转向权限只�
 python scripts/eval.py --model models/ua_sf_sac_150k.npz \
     --episodes 6 --traj logs/traj.csv
 # 出图（纯标准库，不用 matplotlib）
-python scripts/plot_track.py logs/traj.csv --out docs/track.png
+python scripts/plot_track.py logs/traj.csv --out figures/track.png
 ```

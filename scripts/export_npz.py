@@ -105,10 +105,13 @@ def main() -> int:
         return 1
     print(f"[export] numpy 前向自检通过（最大差 {err:.1e}）")
 
-    # 观测构型：部署节点要靠这两个值复现 env._frame 的维度
-    d["los_obs"] = np.int64(getattr(env_unwrapped, "los_obs", 0))
-    d["los_delta"] = np.float64(getattr(env_unwrapped, "los_delta", 4.0))
-    d["use_lookahead"] = np.int64(getattr(env_unwrapped, "use_lookahead", 1))
+    # 观测构型：部署节点靠这几个值复现 env._frame 的每帧维度
+    # 105 = 102 说明是"12 基础 + 3 lookahead + 2 上一动作"的 17 维/帧
+    n_frame = a.obs_dim // 6
+    d["n_frame"] = np.int64(n_frame)
+    d["los_obs"] = np.int64(1 if ("AUV_LOS_OBS" in os.environ and int(os.environ["AUV_LOS_OBS"])) else 0)
+    d["los_delta"] = np.float64(4.0)
+    d["use_lookahead"] = np.int64(1 if n_frame >= 17 else 0)
 
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
     np.savez(a.out, **d)
