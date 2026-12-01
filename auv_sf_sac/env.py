@@ -100,6 +100,7 @@ class AUVSFTrackEnv(gym.Env):
                  use_los_reward: bool = False,
                  los_delta: float = 4.0,
                  yaw_gate_e: float = 0.0,
+                 w_pot: float = 0.0,
                  w_yaw: float = 0.5,
                  w_cross: float = 2.0,
                  w_smooth: float = 0.05,
@@ -147,6 +148,8 @@ class AUVSFTrackEnv(gym.Env):
         self.los_delta = float(los_delta)
         self.yaw_gate_e = float(yaw_gate_e)
         self.w_yaw = float(w_yaw)
+        self.w_pot = float(w_pot)
+        self._pot_prev = 0.0
         self.w_cross = float(w_cross)
         self.w_smooth = float(w_smooth)
         self.path_length = float(path_length)
@@ -369,6 +372,7 @@ class AUVSFTrackEnv(gym.Env):
 
         pr0 = self.path.project((self.z[0], self.z[1]))
         self.e_true, self.s_true = float(pr0["e"]), float(pr0["s"])
+        self._pot_prev = abs(self.e_true)   # 势函数塑形的起点
 
         # 开局做一次真实 USBL 定位（带噪声），不偷真值
         fix = self.sensors.usbl(0.0, self.z)
@@ -447,6 +451,10 @@ class AUVSFTrackEnv(gym.Env):
                   - w_yaw * abs(epsi)
                   - r_over
                   - self.w_smooth * float(np.sum((a - self.prev_a) ** 2)))
+        # 势函数塑形：立刻奖励"横向误差在缩小"，补上折扣视野不足的问题
+        if self.w_pot > 0.0:
+            reward += self.w_pot * (self._pot_prev - abs(e_true))
+        self._pot_prev = abs(e_true)
         self.prev_a = a
 
         terminated = False
