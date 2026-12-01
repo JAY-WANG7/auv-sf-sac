@@ -116,6 +116,27 @@ python scripts/plot_track.py traj.csv --out track.png
 `eval.py` 输出每类航线的 RMS/MAE/成功率/平均回报，可写 CSV 和一张轨迹 SVG（不依赖
 matplotlib——训练环境一般不装它）。
 
+### 5. 在 Stonefish 里跑 + RViz 看 3D
+
+训练走无头 pybind11 通道，展示走官方 `stonefish_ros2` 节点——同一套物理参数，纯部署。
+
+```bash
+# A. 导出策略（conda 里跑，节点侧不需要 torch）
+python scripts/export_npz.py --model runs/<run>/sf_sac_dr_300k.cleanrl_model \
+    --out models/sf_sac_dr_300k.npz
+
+# B. 一条命令：Stonefish(GUI) + 策略节点 + RViz
+./scripts/demo_stonefish.sh
+
+# 想分开起就照 docs/DEPLOY_RVIZ.md 的三步走
+```
+
+![RViz 闭环跟踪](docs/rviz_demo.png)
+
+实测（官方 Stonefish 节点 + 本仓库策略节点闭环）：图形版 1280×720 下 **成功 108.9 s，
+横向 RMS 1.14 m**（`eval.py` 同一策略 line 上是 1.24 m）；一条命令跑通的一轮 RMS 1.68 m。
+细节、参数表、踩坑记录见 [docs/DEPLOY_RVIZ.md](docs/DEPLOY_RVIZ.md)。
+
 ## 环境规格（与 auv-sim-sac 一致）
 
 - **观测** 17 维/帧 × 6 帧 = 102 维：横向误差、航向误差、剩余航程、航速、偏航率、
@@ -159,10 +180,14 @@ auv_sf_sac/env.py           # Gymnasium 环境：观测/奖励/终止/DR
 auv_sf_sac/register.py      # 环境注册 + 环境变量档位
 auv_sf_sac/cleanrl_sac.py   # CleanRL SAC
 auv_sf_sac/{guidance,sensors,quality,policy,paths}.py  # 与旧项目同源
-scripts/{build,train}.sh
-scripts/{calibrate,sanity,bench,eval,plot_track}.py
+ros2/auv_sf_track_node.py   # 部署节点：观测/动作映射/标记，系统 python3 跑
+ros2/auv_sf_track.rviz      # RViz 配置（Fixed Frame: map）
+scenarios/girona500auv_demo.scn  # 带 ROS 标签的展示场景（起始深度 20 m）
+scripts/{build,train,demo_stonefish}.sh
+scripts/{calibrate,sanity,bench,eval,plot_track,export_npz}.py
 docs/DESIGN.md              # 设计细节、坐标约定、标定数据、踩坑记录
 docs/RESULTS.md             # 参考训练的结果与对比
+docs/DEPLOY_RVIZ.md         # 放回 Stonefish + RViz 3D 的完整步骤
 ```
 
 ## 许可与出处
