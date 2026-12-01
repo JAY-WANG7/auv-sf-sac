@@ -2,7 +2,7 @@
 # 训练一键脚本（参数透传给 cleanrl_sac.py）
 #
 #   ./scripts/train.sh                       # 默认 300k 步、域随机化
-#   ./scripts/train.sh --total-timesteps 1e6 --seed 3
+#   ./scripts/train.sh --total-timesteps 1000000 --seed 3   # 必须是整数，不能写 1e6
 #   ./scripts/train.sh --no-cuda             # 没显卡时
 #
 # 注意：一个进程只能有一个 Stonefish 世界，所以 num_envs 必须是 1；
