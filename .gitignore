@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# 编译产物（用 scripts/build.sh 重新生成）
+*.so
+*.o
+
+# 训练产物
+runs/
+logs_*.txt
+*.csv
+*.svg
+
+# 编辑器
+.vscode/
+.idea/

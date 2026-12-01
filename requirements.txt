@@ -1,0 +1,6 @@
+# Python 侧运行（训练/评估）所需——C++ 绑定自己编译，不通过 pip
+numpy>=1.26,<2
+gymnasium==0.29.1
+torch>=2.4
+tensorboard
+tyro
