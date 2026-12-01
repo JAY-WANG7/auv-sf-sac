@@ -3,7 +3,8 @@
 #
 # 用法：./scripts/demo_stonefish.sh
 # 可选环境变量：
-#   GUI=0        不打开 Stonefish 的 3D 窗口（无 GPU / 远程 ssh 时用）
+#   GUI=1        打开 Stonefish 自带的 3D 窗口（默认 0：用 nogpu 版，3D 看 RViz 就够，
+#                而且图形版窗口被 RViz 盖住时 GL swap 会阻塞、物理步会卡死）
 #   RV=0         不启动 RViz
 #   QUALITY=low  渲染质量 low|medium|high（图形窗口卡顿时降一档）
 #   W=1280 H=720 窗口分辨率
@@ -28,7 +29,7 @@ source "${ROS_WS:-$HOME/ros2_sf}/install/setup.bash"
 SCN=${SCN:-$PWD/scenarios/girona500auv_demo.scn}
 POL=${POL:-models/sf_sac_dr_300k.npz}
 SF_DIR=${SF_DIR:-$HOME/stonefish/Library}
-GUI=${GUI:-1}
+GUI=${GUI:-0}
 QUALITY=${QUALITY:-medium}
 W=${W:-1280}
 H=${H:-720}

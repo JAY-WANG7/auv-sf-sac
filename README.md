@@ -135,6 +135,15 @@ python scripts/export_npz.py --model runs/<run>/sf_sac_dr_300k.cleanrl_model \
 
 实测（官方 Stonefish 节点 + 本仓库策略节点闭环）：图形版 1280×720 下 **成功 108.9 s，
 横向 RMS 1.14 m**（`eval.py` 同一策略 line 上是 1.24 m）；一条命令跑通的一轮 RMS 1.68 m。
+不想开 RViz 也行：节点会把逐拍状态和参考航线写成 CSV，`scripts/plot_rviz.py` 用 matplotlib
+直接画出同一张图（静态 PNG / GIF 动画 / `--live` 实时订阅标记）：
+
+```bash
+/usr/bin/python3 scripts/plot_rviz.py --out track.png     # 俯视轨迹 + 误差/航速/深度
+/usr/bin/python3 scripts/plot_rviz.py --gif track.gif     # 车在跑的动画
+/usr/bin/python3 scripts/plot_rviz.py --live              # 边跑边画，不用 RViz
+```
+
 细节、参数表、踩坑记录见 [docs/DEPLOY_RVIZ.md](docs/DEPLOY_RVIZ.md)。
 
 ## 环境规格（与 auv-sim-sac 一致）
@@ -182,6 +191,7 @@ auv_sf_sac/cleanrl_sac.py   # CleanRL SAC
 auv_sf_sac/{guidance,sensors,quality,policy,paths}.py  # 与旧项目同源
 ros2/auv_sf_track_node.py   # 部署节点：观测/动作映射/标记，系统 python3 跑
 ros2/auv_sf_track.rviz      # RViz 配置（Fixed Frame: map）
+scripts/plot_rviz.py        # 用 matplotlib 复现 RViz 的视图（PNG/GIF/实时）
 scenarios/girona500auv_demo.scn  # 带 ROS 标签的展示场景（起始深度 20 m）
 scripts/{build,train,demo_stonefish}.sh
 scripts/{calibrate,sanity,bench,eval,plot_track,export_npz}.py

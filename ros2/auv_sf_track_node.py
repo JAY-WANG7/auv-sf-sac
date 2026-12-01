@@ -184,6 +184,8 @@ class AUVSFTrackNode(Node):
         self.log_rows = []
         self._t_wait = -1.0
         self._last_odom_xy = None
+        self._t_odom = None
+        self._stale_warned = False
 
         self.create_timer(1.0 / a.rate, self.on_timer)
         self.get_logger().info(
@@ -203,6 +205,7 @@ class AUVSFTrackNode(Node):
         self.static_br.sendTransform(t)
 
     def on_odom(self, m):
+        self._t_odom = self.get_clock().now()
         q = m.pose.pose.orientation
         yaw = float(np.arctan2(2.0 * (q.w * q.z + q.x * q.y),
                                1.0 - 2.0 * (q.y * q.y + q.z * q.z)))
@@ -362,7 +365,22 @@ class AUVSFTrackNode(Node):
         return np.clip(sp, -1.0, 1.0), hv
 
     # ------------------------------------------------------------------ #
+    def _check_alive(self):
+        t = getattr(self, "_t_odom", None)
+        if t is None:
+            return
+        gap = (self.get_clock().now() - t).nanoseconds / 1e9
+        if gap > 3.0 and not self._stale_warned:
+            self._stale_warned = True
+            self.get_logger().warn(
+                f"已经 {gap:.0f} s 没有新的 odometry —— 仿真大概率停住了。"
+                "如果是图形版 stonefish_simulator，常见原因是它的 3D 窗口被 RViz "
+                "遮住后 GL swap 阻塞（用 GUI=0 走 nogpu 版，就不会有这个问题）")
+        elif gap < 1.0:
+            self._stale_warned = False
+
     def on_timer(self):
+        self._check_alive()
         if self.z is None:
             now = self.get_clock().now().nanoseconds * 1e-9
             if now - self._t_wait > 5.0:
@@ -405,9 +423,12 @@ class AUVSFTrackNode(Node):
         self.pub.publish(msg)
 
         age = float(min(max(self.t - self.t_last_fix, 0.0), 20.0))
+        pp = self.path.point_at(s_true)
+        tan = self.path.tangent_at(s_true)
         self.log_rows.append((self.t, e_true, self.e_fix + self.dr[0], float(self.z[3]),
                               self.psi_m, float(act[0]), float(act[1]), sp[0], sp[1], hv,
-                              age, self._depth_now, self.px, self.py))
+                              age, self._depth_now, self.px, self.py,
+                              float(pp[0]), float(pp[1]), float(math.atan2(tan[1], tan[0]))))
         if int(self.t * 10) % 50 == 0:
             self.get_logger().info(
                 f"t={self.t:5.1f}s e_true={e_true:+.2f} e_hat={self.e_fix + self.dr[0]:+.2f} "
@@ -515,9 +536,18 @@ class AUVSFTrackNode(Node):
                 with open(self.a.csv, "w", newline="") as f:
                     w = csv.writer(f)
                     w.writerow(["t", "e_true", "e_hat", "u", "psi_m", "a0", "a1",
-                                "sp_port", "sp_stbd", "sp_heave", "age", "depth", "x", "y"])
+                                "sp_port", "sp_stbd", "sp_heave", "age", "depth", "x", "y",
+                                "px", "py", "psi_path"])
                     w.writerows(self.log_rows)
                 self.get_logger().info(f"轨迹写入 {self.a.csv}")
+                # 参考航线单独存一份，方便用 matplotlib 复现 RViz 那张图
+                if self.a.path_csv:
+                    os.makedirs(os.path.dirname(os.path.abspath(self.a.path_csv)) or ".", exist_ok=True)
+                    with open(self.a.path_csv, "w", newline="") as f:
+                        w = csv.writer(f)
+                        w.writerow(["x", "y"])
+                        w.writerows(self.path.pts.tolist())
+                    self.get_logger().info(f"参考航线写入 {self.a.path_csv}")
         raise SystemExit(0)
 
 
@@ -547,6 +577,7 @@ def main():
     ap.add_argument("--frame", default="map", help="RViz Fixed Frame（由静态 TF 提供）")
     ap.add_argument("--markers", type=int, default=1)
     ap.add_argument("--csv", default="logs/ros_demo.csv")
+    ap.add_argument("--path-csv", default="logs/ros_path.csv")
     a = ap.parse_args()
 
     actor = NpActor(a.policy)

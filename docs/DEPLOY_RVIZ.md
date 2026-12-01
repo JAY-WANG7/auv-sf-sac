@@ -99,7 +99,40 @@ QUALITY=low W=960 H=540 ./scripts/demo_stonefish.sh
 NODE_ARGS="--path arc --start-offset 1.5 --duration 260" ./scripts/demo_stonefish.sh
 ```
 
-## 5. 实测结果
+
+## 5. 不想开 RViz：用 matplotlib 画同一张图
+
+RViz 只是一个"看标记"的客户端，标记本身是普通数据，所以同一份结果可以完全用 matplotlib 重画——
+出图更可控、能进论文/PPT、还能批量拼图。`ros2/auv_sf_track_node.py` 结束时会写两份 CSV
+（逐拍状态 `logs/ros_demo.csv` + 参考航线 `logs/ros_path.csv`），matplotlib 直接读它们：
+
+```bash
+# 静态图（俯视图 + 横向误差 / 航速 / 深度三条曲线）
+/usr/bin/python3 scripts/plot_rviz.py --out logs/ros_demo.png
+
+# 动画：车在跑、轨迹长出来
+/usr/bin/python3 scripts/plot_rviz.py --gif logs/ros_demo.gif
+
+# 实时：订阅 /auv_sf/markers，边跑边画（这个模式下不需要 RViz）
+/usr/bin/python3 scripts/plot_rviz.py --live
+```
+
+![matplotlib 版：俯视轨迹 + 误差/航速/深度](rviz_matplotlib.png)
+
+matplotlib 在**系统 python3** 里（3.6.3），conda 的 `rl-sf` 里没有——所以绘图脚本用 `/usr/bin/python3` 跑，
+和节点同一个解释器，`--live` 才能直接 `import rclpy`。
+
+上面这张图就是 `--out docs/rviz_matplotlib.png` 直接产出的（同一轮 106.6 s、RMS 1.69 m 的数据）：
+上半是俯视图（横轴北、纵轴东，绿=航线、按时间上色的轨迹、黄线=横向偏差、箭头=终点航向），
+下半是误差 / 航速 / 深度三条曲线。`--gif` 出的动画是同一个俯视图里车慢慢跑完 60 m（红轨迹长出来）：
+
+![动画](rviz_demo.gif)
+
+配色刻意对齐 RViz 配置：绿=参考航线、蓝=轨迹（按时间上色）、橙=车体、黄=横向偏差连线，
+背景也是同一个深灰。CSV 里存的是 ROS 的 NED（x=北, y=东），脚本内部换成 map 系（右=东, 上=北）再画，
+和那条 `world_ned -> map` 静态 TF 一致。
+
+## 6. 实测结果
 
 三重验证，都是"官方 Stonefish 节点 + 本仓库策略节点"闭环：
 
@@ -113,7 +146,7 @@ NODE_ARGS="--path arc --start-offset 1.5 --duration 260" ./scripts/demo_stonefis
 训练侧 `eval.py` 同一策略在 line 上的 RMS 是 1.24 m，所以第 3/4 轮（1.14 / 1.68 m）与之一致；
 第 2 轮偏大是因为节点是从一个已经在漂的车体上接手的（起始航向 −68.6°，航线被对齐到该航向）。
 
-## 6. 踩过的坑
+## 7. 踩过的坑
 
 1. **节点必须用 `/usr/bin/python3`。** ROS Jazzy 是 CPython 3.12，conda 的 3.10 加载不了
    `rclpy._rclpy_pybind11`。所以策略导出成 npz、节点里只有 numpy 前向，不碰 torch。
@@ -126,5 +159,9 @@ NODE_ARGS="--path arc --start-offset 1.5 --duration 260" ./scripts/demo_stonefis
    `pkill -x stonefish_simul`（进程名被截断到 15 字符）。
 5. **同时起多个 Stonefish 会互相打架**：它们都往 `/girona500/odometry` 发布，轨迹会散成扇形。
    换航线就重启仿真，别叠着开。
-6. 实测这个车体有约 0.7°/s 的偏航漂移（推进器不对称），策略一直在补——所以单次跑出来的 RMS
+6. **图形版 Stonefish 的 3D 窗口被 RViz 盖住时，物理步会卡住**（GL swap 阻塞）。表现是节点日志里
+   `s` 和 `e_true` 定住不动、`u` 却还是 0.5 m/s（拿到的是最后一帧 DDS 数据），一轮跑成"超时 + 原地不动"。
+   对策：演示时用 `GUI=0`（默认就是）+ RViz，3D 交给 RViz；节点现在也会在 3 s 收不到 odometry 时
+   直接 warn 出来。
+7. 实测这个车体有约 0.7°/s 的偏航漂移（推进器不对称），策略一直在补——所以单次跑出来的 RMS
    会在 1.1～2.3 m 之间浮动，属正常。
