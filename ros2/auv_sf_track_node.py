@@ -100,6 +100,10 @@ class NpActor:
         self.wm, self.bm = d["fc_mean.weight"], d["fc_mean.bias"]
         self.scale, self.bias = d["action_scale"], d["action_bias"]
         self.obs_dim = int(self.w1.shape[1])
+        # 每帧维度：12 基础 + 3 lookahead(可选) + 2 LOS(可选) + 2 上一帧动作
+        self.los_obs = bool(int(z["los_obs"])) if "los_obs" in z.files else False
+        self.los_delta = float(z["los_delta"]) if "los_delta" in z.files else 4.0
+        self.n_frame = 12 + 3 + (2 if self.los_obs else 0) + 2
 
         # 动作映射常量：与训练时 sim.py 里的完全一致
         self.u_cruise = float(d["u_cruise"])
@@ -341,6 +345,12 @@ class AUVSFTrackNode(Node):
             dpsi_l = wrap_pi(_heading_of(tan_l) - self.psi_m)
             out += [self._curvature(s_c) * 20.0, math.sin(dpsi_l), math.cos(dpsi_l)]
 
+        if self.a.los_obs:
+            psi_path = _heading_of(tan)
+            psi_los = psi_path - math.atan2(max(min(e_c, 20.0), -20.0), max(self.actor.los_delta, 0.5))
+            dpsi_los = wrap_pi(psi_los - self.psi_m)
+            out += [math.sin(dpsi_los), math.cos(dpsi_los)]
+
         out += [self.prev_a[0], self.prev_a[1]]
         return np.asarray(out, np.float32)
 
@@ -358,7 +368,9 @@ class AUVSFTrackNode(Node):
         # 偏航：|a_N| → 差动量走标定反查表（非线性补偿），让动作与转向率近似线性
         a_n = float(np.clip(np.clip(a[1], -1.0, 1.0) * self.a.yaw_scale, -1.0, 1.0))
         d = float(np.interp(abs(a_n), self.actor.yaw_cmd_tab, self.actor.yaw_diff_tab))
-        d = math.copysign(d * (sp_fwd / self.actor.yaw_diff_ref), a_n) if a_n != 0.0 else 0.0
+        # 反查表给的是绝对 setpoint，不随推力缩放（训练侧 sim.py 同款）：
+        # 缩放会让推力权限低的回合里车几乎转不动
+        d = math.copysign(d, a_n) if a_n != 0.0 else 0.0
         d = float(np.clip(d, -1.0, 1.0))
 
         port = -(sp_fwd + d)          # 负 setpoint = 前进推力
@@ -576,6 +588,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0, help="航线/起点抽样种子")
     ap.add_argument("--history", type=int, default=6)
     ap.add_argument("--lookahead", type=int, default=1)
+    ap.add_argument("--los-obs", type=int, default=-1,
+                    help="观测里是否含 LOS 制导误差；-1 = 由 npz 决定")
     ap.add_argument("--rate", type=float, default=10.0, help="决策频率 [Hz]")
     ap.add_argument("--duration", type=float, default=200.0)
     ap.add_argument("--max-err", type=float, default=10.0, help="横向偏差超过即判失败 [m]")
@@ -594,9 +608,13 @@ def main():
     a = ap.parse_args()
 
     actor = NpActor(a.policy)
-    if actor.obs_dim != 17 * a.history:
+    if a.los_obs >= 0:
+        actor.los_obs = bool(a.los_obs)
+        actor.n_frame = 12 + 3 + (2 if actor.los_obs else 0) + 2
+    n_frame = actor.n_frame
+    if actor.obs_dim != n_frame * a.history:
         sys.stderr.write(f"[auv_sf_track_node] 观测维度不匹配：策略要 {actor.obs_dim}，"
-                         f"history={a.history} 给 {17 * a.history}\n")
+                         f"history={a.history} × {n_frame} 维/帧 = {n_frame * a.history}\n")
         return 2
 
     rclpy.init()

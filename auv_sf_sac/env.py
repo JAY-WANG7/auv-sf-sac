@@ -90,6 +90,7 @@ class AUVSFTrackEnv(gym.Env):
                  dr_weak: bool = False,
                  dr_weak_prob: float = 0.0,
                  use_lookahead: bool = True,
+                 los_obs: bool = False,
                  tau_act: float = 0.0,
                  path_wide: bool = False,
                  start_off_max: float = 3.0,
@@ -138,6 +139,7 @@ class AUVSFTrackEnv(gym.Env):
         self.dr_weak = bool(dr_weak)
         self.dr_weak_prob = float(dr_weak_prob)
         self.use_lookahead = bool(use_lookahead)
+        self.los_obs = bool(los_obs)
         self.tau_act = float(tau_act)
         self.path_wide = bool(path_wide)
         self.start_off_max = float(start_off_max)
@@ -154,7 +156,8 @@ class AUVSFTrackEnv(gym.Env):
         self.w_smooth = float(w_smooth)
         self.path_length = float(path_length)
 
-        self.n_frame = 12 + (3 if self.use_lookahead else 0) + 2
+        self.n_frame = (12 + (3 if self.use_lookahead else 0)
+                        + (2 if self.los_obs else 0) + 2)
         self.observation_space = spaces.Box(
             -50.0, 50.0, (self.n_frame * self.history,), np.float32)
         self.action_space = spaces.Box(-1.0, 1.0, (2,), np.float32)
@@ -225,6 +228,15 @@ class AUVSFTrackEnv(gym.Env):
             tan_l = self.path.tangent_at(min(s_c + 3.0, L))
             dpsi_l = wrap_pi(float(np.arctan2(tan_l[1], tan_l[0])) - psi)
             out += [kappa * 20.0, np.sin(dpsi_l), np.cos(dpsi_l)]
+
+        if self.los_obs:
+            # LOS 制导误差：把"现在该往哪偏多少"按 1/Δ 的增益直接喂给策略。
+            # 有它以后策略要学的是"跟踪一个航向"，而不是从 |e| 自己反推该打多少舵——
+            # 后者正是"过线不反打、慢慢漂回来"的病根。
+            psi_los = psi_path - float(np.arctan2(
+                float(np.clip(e_c, -20.0, 20.0)), max(self.los_delta, 0.5)))
+            dpsi_los = wrap_pi(psi_los - psi)
+            out += [np.sin(dpsi_los), np.cos(dpsi_los)]
 
         out += [self.prev_a[0], self.prev_a[1]]
         return np.asarray(out, np.float32)

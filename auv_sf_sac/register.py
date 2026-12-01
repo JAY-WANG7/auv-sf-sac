@@ -19,6 +19,7 @@
     AUV_W_CROSS=2.0
     AUV_W_SMOOTH=0.05
     AUV_W_POT=0.0       # 势函数塑形：每收敛 1 m 给的正奖励（补折扣视野）
+    AUV_LOS_OBS=0|1     # 观测里加 LOS 制导误差 sin/cos（每帧 17→19 维）
     AUV_LOS=1|0
     AUV_LOS_DELTA=4.0
     AUV_YAW_GATE=6.0
@@ -92,6 +93,7 @@ _ENV_MAP = {
     "AUV_W_CROSS": ("w_cross", float),
     "AUV_W_SMOOTH": ("w_smooth", float),
     "AUV_W_POT": ("w_pot", float),
+    "AUV_LOS_OBS": ("los_obs", lambda v: bool(int(v))),
     "AUV_LOS": ("use_los_reward", lambda v: v != "0"),
     "AUV_LOS_DELTA": ("los_delta", float),
     "AUV_YAW_GATE": ("yaw_gate_e", float),

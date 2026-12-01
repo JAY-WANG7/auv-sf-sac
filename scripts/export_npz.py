@@ -105,6 +105,11 @@ def main() -> int:
         return 1
     print(f"[export] numpy 前向自检通过（最大差 {err:.1e}）")
 
+    # 观测构型：部署节点要靠这两个值复现 env._frame 的维度
+    d["los_obs"] = np.int64(getattr(env_unwrapped, "los_obs", 0))
+    d["los_delta"] = np.float64(getattr(env_unwrapped, "los_delta", 4.0))
+    d["use_lookahead"] = np.int64(getattr(env_unwrapped, "use_lookahead", 1))
+
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
     np.savez(a.out, **d)
     print(f"[export] 写出 {a.out}")
