@@ -120,6 +120,11 @@ class NpActor:
         self.depth_kp = float(d["depth_kp"])
         self.depth_kd = float(d["depth_kd"])
         self.depth_ki = float(d["depth_ki"]) if "depth_ki" in d else 0.0
+        # 动作语义标签：旧 npz 没有这个字段 → 力矩语义（行为与之前完全一致）
+        self.yaw_mode = str(d["yaw_mode"]) if "yaw_mode" in d else "torque"
+        self.kp_yaw = float(d["kp_yaw"]) if "kp_yaw" in d else 3.0
+        self.kd_yaw = float(d["kd_yaw"]) if "kd_yaw" in d else 1.0
+        self.psi_off_max = float(d["psi_off_max"]) if "psi_off_max" in d else 0.35
 
     def act(self, obs: np.ndarray) -> np.ndarray:
         h = np.maximum(obs.astype(np.float32) @ self.w1.T + self.b1, 0.0)
@@ -233,6 +238,8 @@ class AUVSFTrackNode(Node):
         self._last_odom_xy = (float(p.x), float(p.y))
         self.px, self.py, self.pz = float(p.x), float(p.y), float(p.z)
         self.w_down = float(tw.linear.z)
+        self.psi = float(yaw)
+        self.r = float(tw.angular.z)
 
     # ------------------------------------------------------------------ #
     def _init_from_first_pose(self):
@@ -367,12 +374,24 @@ class AUVSFTrackNode(Node):
             u_des = self.actor.u_cruise * (1.0 + t)
         sp_fwd = self.actor.speed_to_setpoint(u_des)
 
-        # 偏航：|a_N| → 差动量走标定反查表（非线性补偿），让动作与转向率近似线性
-        a_n = float(np.clip(np.clip(a[1], -1.0, 1.0) * self.a.yaw_scale, -1.0, 1.0))
-        d = float(np.interp(abs(a_n), self.actor.yaw_cmd_tab, self.actor.yaw_diff_tab))
+        # 偏航：两种语义
+        if getattr(self.actor, "yaw_mode", "torque") == "heading":
+            # 新语义：a1 → 期望航向偏置，内环 PD 转成差动量（与 sim.command_heading 逐行等价）
+            psi_off = float(np.clip(a[1], -1.0, 1.0)) * self.actor.psi_off_max * self.a.yaw_scale
+            psi_path = getattr(self, "_psi_path", 0.0)
+            err = math.atan2(math.sin(psi_path + psi_off - self.psi),
+                             math.cos(psi_path + psi_off - self.psi))
+            d = self.actor.kp_yaw * err - self.actor.kd_yaw * self.r
+            d = float(np.clip(d, -self.actor.yaw_diff_tab[-1], self.actor.yaw_diff_tab[-1]))
+            a_n = None
+        else:
+            # 旧语义：|a_N| → 差动量走标定反查表（非线性补偿），让动作与转向率近似线性
+            a_n = float(np.clip(np.clip(a[1], -1.0, 1.0) * self.a.yaw_scale, -1.0, 1.0))
+            d = float(np.interp(abs(a_n), self.actor.yaw_cmd_tab, self.actor.yaw_diff_tab))
         # 反查表给的是绝对 setpoint，不随推力缩放（训练侧 sim.py 同款）：
         # 缩放会让推力权限低的回合里车几乎转不动
-        d = math.copysign(d, a_n) if a_n != 0.0 else 0.0
+        if a_n is not None:
+            d = math.copysign(d, a_n) if a_n != 0.0 else 0.0
         d = float(np.clip(d, -1.0, 1.0))
 
         port = -(sp_fwd + d)          # 负 setpoint = 前进推力
@@ -438,6 +457,9 @@ class AUVSFTrackNode(Node):
 
         pr = self.path.project((self.z[0], self.z[1]), self.s_fix, window=10.0)
         e_true, s_true = float(pr["e"]), float(pr["s"])
+
+        _tan = self.path.tangent_at(s_true)
+        self._psi_path = float(math.atan2(_tan[1], _tan[0]))
 
         self.frames.append(self._frame())
         obs = np.concatenate(list(self.frames))

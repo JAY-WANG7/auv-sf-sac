@@ -96,6 +96,10 @@ class AUVSFTrackEnv(gym.Env):
                  start_off_max: float = 3.0,
                  start_yaw_max: float = 15.0,
                  use_feasible_filter: bool = False,
+                 yaw_mode: str = "torque",
+                 psi_off_max: float = 0.35,
+                 kp_yaw: float = 3.0,
+                 kd_yaw: float = 1.0,
                  use_course_reward: bool = False,
                  e_scale: float = 3.0,
                  position_aid: str = "usbl",
@@ -116,6 +120,8 @@ class AUVSFTrackEnv(gym.Env):
             raise ValueError(f"unknown sensor_quality {sensor_quality!r}")
         if obs_mode not in ("raw", "truth"):
             raise ValueError(f"unknown obs_mode {obs_mode!r}")
+        if yaw_mode not in ("torque", "heading"):
+            raise ValueError(f"unknown yaw_mode {yaw_mode!r}")
 
         # ---- Stonefish 物理 ----
         self.auv = StonefishAUV(scenario=scenario, fps=fps, u_cruise=u_cruise,
@@ -168,6 +174,10 @@ class AUVSFTrackEnv(gym.Env):
         self.path = None
         self.sensors = None
         self.thrust_scale = 1.0
+        self.yaw_mode = str(yaw_mode)          # "torque"=旧语义, "heading"=期望航向偏置
+        self.psi_off_max = float(psi_off_max)
+        self.kp_yaw = float(kp_yaw)
+        self.kd_yaw = float(kd_yaw)
         self.yaw_scale = 1.0
         self.z = np.zeros(7)
         if seed is not None:
@@ -418,10 +428,24 @@ class AUVSFTrackEnv(gym.Env):
 
         # 一次指令，跑 n_sub 个物理步 —— 这就是"高速接口"的核心：
         # 控制频率 10 Hz，物理 100 Hz，没有实时节拍。
-        self.auv.command(float(self.a_act[0]), float(self.a_act[1]),
-                         depth_cmd=self.depth,
-                         thrust_scale=self.thrust_scale,
-                         yaw_scale=self.yaw_scale)
+        if self.yaw_mode == "heading":
+            # 航向语义：a1 ∈ [-1,1] → 期望航向偏置 ±psi_off_max，由内环 PD 跟踪
+            tan = self.path.tangent_at(float(self.s_true))
+            psi_path = float(np.arctan2(tan[1], tan[0]))
+            self.auv.command_heading(
+                float(self.a_act[0]),
+                float(self.a_act[1]) * self.psi_off_max * self.yaw_scale,
+                psi_path=psi_path,
+                depth_cmd=self.depth,
+                thrust_scale=self.thrust_scale,
+                kp=self.kp_yaw,
+                kd=self.kd_yaw,
+            )
+        else:
+            self.auv.command(float(self.a_act[0]), float(self.a_act[1]),
+                             depth_cmd=self.depth,
+                             thrust_scale=self.thrust_scale,
+                             yaw_scale=self.yaw_scale)
         self.auv.step_many(self.n_sub)
 
         st = self.auv.state()

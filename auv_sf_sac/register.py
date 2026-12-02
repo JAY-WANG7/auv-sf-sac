@@ -19,6 +19,10 @@
     AUV_W_CROSS=2.0
     AUV_W_SMOOTH=0.05
     AUV_W_POT=0.0       # 势函数塑形：每收敛 1 m 给的正奖励（补折扣视野）
+    AUV_YAW_MODE=torque # 动作 a1 的语义：torque（差动量，旧）/ heading（期望航向偏置，新）
+    AUV_PSI_OFF_MAX=0.35  # heading 档下 ±1 动作对应的角度偏置 [rad]（≈20°）
+    AUV_KP_YAW=3.0      # heading 档内环 P 增益（scripts/yaw_loop_check.py 标定）
+    AUV_KD_YAW=1.0      # heading 档内环 D 增益
     AUV_LOS_OBS=0|1     # 观测里加 LOS 制导误差 sin/cos（每帧 17→19 维）
     AUV_LOS=1|0
     AUV_LOS_DELTA=4.0
@@ -100,6 +104,10 @@ _ENV_MAP = {
     "AUV_W_YAW": ("w_yaw", float),
     "AUV_DT": ("dt_ctrl", float),
     "AUV_FPS": ("fps", float),
+    "AUV_YAW_MODE": ("yaw_mode", str),
+    "AUV_PSI_OFF_MAX": ("psi_off_max", float),
+    "AUV_KP_YAW": ("kp_yaw", float),
+    "AUV_KD_YAW": ("kd_yaw", float),
     "AUV_SCENARIO": ("scenario", str),
 }
 

@@ -43,6 +43,11 @@ class NpActor:
         self.wm, self.bm = z["fc_mean.weight"], z["fc_mean.bias"]
         self.scale, self.bias = z["action_scale"], z["action_bias"]
         self.meta = {k: z[k] for k in z.files if k.startswith(("yaw_", "speed_table", "depth_k", "u_", "d_", "heave_", "r_max", "n_thrusters"))}
+        # 动作语义标签（旧 npz 没有 → torque），与部署节点同款默认值
+        self.yaw_mode = str(z["yaw_mode"]) if "yaw_mode" in z.files else "torque"
+        self.kp_yaw = float(z["kp_yaw"]) if "kp_yaw" in z.files else 3.0
+        self.kd_yaw = float(z["kd_yaw"]) if "kd_yaw" in z.files else 1.0
+        self.psi_off_max = float(z["psi_off_max"]) if "psi_off_max" in z.files else 0.35
 
     def act(self, obs: np.ndarray) -> np.ndarray:
         h = np.maximum(obs @ self.w1.T + self.b1, 0.0)
@@ -104,11 +109,22 @@ def main():
     ap.add_argument("--deterministic", action="store_true", default=True)
     ap.add_argument("--e-scale", type=float, default=None,
                     help="横向误差归一化尺度；旧模型（e/10）评估时传 10，默认用 env 默认值")
+    ap.add_argument("--yaw-mode", choices=["auto", "torque", "heading"], default="auto",
+                    help="动作语义；auto = 用 npz 里的 yaw_mode 字段（旧 npz 视为 torque）")
     args = ap.parse_args()
 
     kw = {} if args.e_scale is None else {"e_scale": args.e_scale}
+    yaw_mode = args.yaw_mode
+    if yaw_mode == "auto":
+        yaw_mode = "torque"
+        if str(args.model).endswith(".npz"):
+            with np.load(args.model, allow_pickle=False) as _d:
+                if "yaw_mode" in _d:
+                    yaw_mode = str(_d["yaw_mode"])
+    kw["yaw_mode"] = yaw_mode
     env = AUVSFTrackEnv(use_dr=args.dr, random_start=True, **kw)
     actor = load_actor(args.model, env)
+    print(f"[eval] 动作语义 yaw_mode={yaw_mode}")
 
     rows, last_traj, last_path_pts, all_traj = [], None, None, []
     for i in range(args.episodes):

@@ -45,6 +45,8 @@ def main() -> int:
     ap.add_argument("-o", "--out", required=True, help="输出的 .npz")
     ap.add_argument("--obs-dim", type=int, default=102)
     ap.add_argument("--act-dim", type=int, default=2)
+    ap.add_argument("--yaw-mode", choices=["torque", "heading", "auto"], default="auto",
+                    help="a_N 的语义；auto = 读 env 的 yaw_mode 默认值（兼容旧 ckpt 时给 torque）")
     a = ap.parse_args()
 
     ckpt = torch.load(a.checkpoint, map_location="cpu", weights_only=False)
@@ -117,11 +119,21 @@ def main() -> int:
     esig = inspect.signature(envmod.AUVSFTrackEnv.__init__)
     d["e_scale"] = np.float64(esig.parameters["e_scale"].default)
 
+    # 动作语义标签：旧模型（力矩）与新模型（航向偏置）靠它区分，节点/评测按标签分派
+    env_default_mode = str(esig.parameters["yaw_mode"].default)
+    yaw_mode = env_default_mode if a.yaw_mode == "auto" else a.yaw_mode
+    d["yaw_mode"] = np.str_(yaw_mode)
+    csig = inspect.signature(simmod.StonefishAUV.command_heading)
+    d["kp_yaw"] = np.float64(csig.parameters["kp"].default)
+    d["kd_yaw"] = np.float64(csig.parameters["kd"].default)
+    d["psi_off_max"] = np.float64(0.35)      # 动作 ±1 对应的期望航向偏置 [rad] ≈ ±20°
+
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
     np.savez(a.out, **d)
     print(f"[export] 写出 {a.out}")
     print(f"[export]   obs_dim={d['fc1.weight'].shape[1]}  u_cruise={float(d['u_cruise']):.2f}  "
-          f"u_max={float(d['u_max']):.2f}  d_max={float(d['d_max_setpoint']):.2f}")
+          f"u_max={float(d['u_max']):.2f}  d_max={float(d['d_max_setpoint']):.2f}  "
+          f"yaw_mode={str(d['yaw_mode'])}")
     return 0
 
 
