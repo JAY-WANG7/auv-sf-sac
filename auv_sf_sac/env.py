@@ -97,6 +97,7 @@ class AUVSFTrackEnv(gym.Env):
                  start_yaw_max: float = 15.0,
                  use_feasible_filter: bool = False,
                  use_course_reward: bool = False,
+                 e_scale: float = 3.0,
                  position_aid: str = "usbl",
                  use_los_reward: bool = False,
                  los_delta: float = 4.0,
@@ -129,6 +130,7 @@ class AUVSFTrackEnv(gym.Env):
         self.path_kinds = DEFAULT_KINDS if path_kind == "random" else (path_kind,)
         self.quality = sensor_quality
         self.position_aid = str(position_aid)
+        self.e_scale = float(e_scale)   # 横向误差归一化尺度：观测里 e 存的是 e/e_scale
         self.max_time = float(max_time)
         self.u_cruise = float(u_cruise)
         self.random_start = bool(random_start)
@@ -219,7 +221,7 @@ class AUVSFTrackEnv(gym.Env):
 
         out = [np.sin(psi), np.cos(psi), gyro / 0.5, u / 2.0, v / 0.5,
                dep / 20.0, dv,
-               float(np.clip(e_c, -20.0, 20.0)) / 10.0,
+               float(np.clip(e_c, -20.0, 20.0)) / self.e_scale,
                np.sin(dpsi), np.cos(dpsi),
                s_c / L, age / 20.0]
 

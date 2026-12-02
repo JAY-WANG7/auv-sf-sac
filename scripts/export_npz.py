@@ -36,6 +36,7 @@ sys.path.insert(0, ROOT)
 
 from auv_sf_sac import sim as simmod            # noqa: E402  （需要 _sf_gym.so，故在 conda 里跑）
 from auv_sf_sac.cleanrl_sac import Actor        # noqa: E402
+from auv_sf_sac import env as envmod            # noqa: E402
 
 
 def main() -> int:
@@ -112,6 +113,9 @@ def main() -> int:
     d["los_obs"] = np.int64(1 if ("AUV_LOS_OBS" in os.environ and int(os.environ["AUV_LOS_OBS"])) else 0)
     d["los_delta"] = np.float64(4.0)
     d["use_lookahead"] = np.int64(1 if n_frame >= 17 else 0)
+    # 横向误差归一化尺度：观测里 e 实际是 e/e_scale，部署端必须用同一个值
+    esig = inspect.signature(envmod.AUVSFTrackEnv.__init__)
+    d["e_scale"] = np.float64(esig.parameters["e_scale"].default)
 
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
     np.savez(a.out, **d)

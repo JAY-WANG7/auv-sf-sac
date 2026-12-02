@@ -273,6 +273,40 @@ class StonefishAUV:
 
         return self._apply(sp_fwd, d, depth_cmd=depth_target)
 
+    def command_heading(self, thrust_cmd: float, psi_off: float,
+                        psi_path: float = 0.0,
+                        depth_cmd: float | None = None,
+                        thrust_scale: float = 1.0,
+                        kp: float = 3.0, kd: float = 1.0,
+                        d_max: float | None = None) -> np.ndarray:
+        """方案 D 的"航向语义"动作：策略只给**期望航向偏置**，差动由固定增益内环算。
+
+            psi_des = psi_path + psi_off
+            d       = kp * wrap(psi_des - psi) - kd * r
+
+        与 `command()` 的区别只在"谁决定差动量"：这里由内环决定，策略学的是慢变量。
+        物理上仍然是 2 个输入（纵向推力 + 偏航力矩），欠驱动约束不变。
+        """
+        from .paths import wrap_pi
+
+        st = self.state()
+        depth_target = self.target_depth if depth_cmd is None else float(depth_cmd)
+
+        t = float(np.clip(thrust_cmd, -1.0, 1.0))
+        if t >= 0.0:
+            u_des = self.u_cruise + t * (U_MAX - self.u_cruise)
+        else:
+            u_des = self.u_cruise * (1.0 + t)
+        u_des = u_des * float(np.clip(thrust_scale, 0.05, 2.0))
+        sp_fwd = _speed_to_setpoint(u_des)
+
+        psi_des = float(psi_path) + float(psi_off)
+        err = wrap_pi(psi_des - st["psi"])
+        d = kp * err - kd * st["r"]
+        lim = float(d_max) if d_max is not None else float(_YAW_DIFF[-1])
+        d = float(np.clip(d, -lim, lim))
+        return self._apply(sp_fwd, d, depth_cmd=depth_target)
+
     # ------------------------------------------------------------------ #
     def _heave(self, depth_target: float) -> float:
         """深度辅助环（PID）：深度偏深（depth > target）要上浮 -> 正 setpoint（+1 = 上浮）。

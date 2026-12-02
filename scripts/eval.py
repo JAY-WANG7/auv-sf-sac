@@ -102,9 +102,12 @@ def main():
     ap.add_argument("--svg", default=None, help="最后一回合画成 SVG")
     ap.add_argument("--traj", default=None, help="逐控制步轨迹 CSV（给 plot_track.py 用）")
     ap.add_argument("--deterministic", action="store_true", default=True)
+    ap.add_argument("--e-scale", type=float, default=None,
+                    help="横向误差归一化尺度；旧模型（e/10）评估时传 10，默认用 env 默认值")
     args = ap.parse_args()
 
-    env = AUVSFTrackEnv(use_dr=args.dr, random_start=True)
+    kw = {} if args.e_scale is None else {"e_scale": args.e_scale}
+    env = AUVSFTrackEnv(use_dr=args.dr, random_start=True, **kw)
     actor = load_actor(args.model, env)
 
     rows, last_traj, last_path_pts, all_traj = [], None, None, []

@@ -103,6 +103,7 @@ class NpActor:
         # 每帧维度：12 基础 + 3 lookahead(可选) + 2 LOS(可选) + 2 上一帧动作
         self.los_obs = bool(int(d["los_obs"])) if "los_obs" in d.files else False
         self.los_delta = float(d["los_delta"]) if "los_delta" in d.files else 4.0
+        self.e_scale = float(d["e_scale"]) if "e_scale" in d.files else 10.0
         self.n_frame = (int(d["n_frame"]) if "n_frame" in d.files
                         else 12 + 3 + (2 if self.los_obs else 0) + 2)
 
@@ -339,7 +340,7 @@ class AUVSFTrackNode(Node):
 
         out = [math.sin(self.psi_m), math.cos(self.psi_m), self.gyro_r / 0.5,
                self.u_m / 2.0, self.v_m / 0.5, self.depth_m / 20.0, self.dvl_valid,
-               e_c / 10.0, math.sin(dpsi), math.cos(dpsi), s_c / L, age / 20.0]
+               e_c / self.actor.e_scale, math.sin(dpsi), math.cos(dpsi), s_c / L, age / 20.0]
 
         if self.a.lookahead:
             tan_l = self.path.tangent_at(min(s_c + 3.0, L))
