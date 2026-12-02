@@ -14,7 +14,9 @@ sim2sim 的差距就从"未知"变成"零"。
 使用::
 
     import auv_sf_sac                 # 注册 gymnasium 环境
-    import gymnasium as gym
+    import math
+
+import gymnasium as gym
     env = gym.make("AUV-SF-track-v0")
     obs, info = env.reset(seed=0)
     obs, r, term, trunc, info = env.step(env.action_space.sample())
@@ -53,6 +55,7 @@ sim2sim 的差距就从"未知"变成"零"。
 
 from __future__ import annotations
 
+import math
 from collections import deque
 
 import gymnasium as gym
@@ -102,6 +105,7 @@ class AUVSFTrackEnv(gym.Env):
                  kd_yaw: float = 1.0,
                  use_course_reward: bool = False,
                  e_scale: float = 3.0,
+                 sigma_obs: bool = False,
                  position_aid: str = "usbl",
                  use_los_reward: bool = False,
                  los_delta: float = 4.0,
@@ -163,8 +167,12 @@ class AUVSFTrackEnv(gym.Env):
         self.w_cross = float(w_cross)
         self.w_smooth = float(w_smooth)
         self.path_length = float(path_length)
+        # 横向误差观测：低通滤波（抑制 USBL 跳变/噪声）+ 可选的可信度通道。
+        # tau 来自 scripts/probe：tau=4 s 把 e_hat 残差从 1.5 m 压到 0.5 m、corr 0.92→0.99
+        self.sigma_obs = bool(sigma_obs)
 
         self.n_frame = (12 + (3 if self.use_lookahead else 0)
+                        + (1 if self.sigma_obs else 0)
                         + (2 if self.los_obs else 0) + 2)
         self.observation_space = spaces.Box(
             -50.0, 50.0, (self.n_frame * self.history,), np.float32)
@@ -220,6 +228,8 @@ class AUVSFTrackEnv(gym.Env):
             psi, u, v, gyro, dep = (self.psi_m, self.u_m, self.v_m,
                                     self.gyro_r, self.depth_m)
             e_c = self.e_fix + self._dr[0]
+            if self.e_kf is not None:
+                e_c = float(self.e_kf)       # 策略看到的是滤波后的 e
             s_c = self.s_fix + self._dr[1]
             age = min(self.t - self.t_last_fix, 20.0)
             dv = self.dvl_valid
@@ -249,6 +259,10 @@ class AUVSFTrackEnv(gym.Env):
                 float(np.clip(e_c, -20.0, 20.0)), max(self.los_delta, 0.5)))
             dpsi_los = wrap_pi(psi_los - psi)
             out += [np.sin(dpsi_los), np.cos(dpsi_los)]
+
+        if self.sigma_obs:
+            # 可信度指标：滤波后横向误差的标准差 / e_scale，越大说明这一帧越不可信
+            out += [float(np.clip(math.sqrt(max(self.p_kf, 0.0)) / self.e_scale, 0.0, 5.0))]
 
         out += [self.prev_a[0], self.prev_a[1]]
         return np.asarray(out, np.float32)
@@ -287,10 +301,19 @@ class AUVSFTrackEnv(gym.Env):
             fix = self.sensors.usbl(self.t, self.z)
             if fix["valid"]:
                 pr = self.path.project((fix["x"], fix["y"]), self.s_fix, window=10.0)
-                self.e_fix, self.s_fix = float(pr["e"]), float(pr["s"])
+                z_e = float(pr["e"])
+                self.e_fix, self.s_fix = z_e, float(pr["s"])
                 self.t_last_fix = self.t
                 self._dr[:] = 0.0
                 self.n_fix += 1
+                # 卡尔曼量测更新：R 取 USBL 噪声方差（退化档自动放宽）
+                r_var = max(float(cfg.usbl_noise), 0.05) ** 2
+                if self.e_kf is None:
+                    self.e_kf, self.p_kf = z_e, r_var
+                else:
+                    k_gain = self.p_kf / (self.p_kf + r_var)
+                    self.e_kf += k_gain * (z_e - self.e_kf)
+                    self.p_kf *= (1.0 - k_gain)
 
         # 航位推算增量：实测航向 + DVL 速度积分，投影到上次定位点的路径坐标系
         c, s = np.cos(self.psi_m), np.sin(self.psi_m)
@@ -300,6 +323,13 @@ class AUVSFTrackEnv(gym.Env):
         nrm = np.array([-tan[1], tan[0]])
         self._dr[0] += float(nrm @ d)
         self._dr[1] += float(tan @ d)
+
+        # 卡尔曼预测：横向误差按推算增量前进，方差按航程累积
+        if self.e_kf is None:
+            self.e_kf = float(self.e_fix)
+        else:
+            self.e_kf += float(nrm @ d)
+            self.p_kf += self.q_kf * abs(float(nrm @ d)) + 1e-4
 
     # ------------------------------------------------------------------ #
     def _max_kappa(self, path=None, n: int = 80) -> float:
@@ -383,6 +413,11 @@ class AUVSFTrackEnv(gym.Env):
         self.prev_a = np.zeros(2)
         self.a_act = np.zeros(2)
         self._dr = np.zeros(2)
+        # 横向误差的 1-D 卡尔曼滤波：USBL 定位有噪声、间隔期靠 DVL 推算，
+        # 直接用 e_fix + dr 的话噪声 std≈1.5 m（与信号同量级），策略根本学不到反馈。
+        self.e_kf = None            # 滤波后的横向误差 [m]
+        self.p_kf = 4.0             # 其方差 [m^2]
+        self.q_kf = 0.02            # 过程噪声（每米航程的横漂不确定性）
         self._acc_dvl = self._acc_depth = self._acc_usbl = 0.0
         self.n_fix = 0
         self.t_last_fix = 0.0

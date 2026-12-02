@@ -125,6 +125,7 @@ class NpActor:
         self.kp_yaw = float(d["kp_yaw"]) if "kp_yaw" in d else 3.0
         self.kd_yaw = float(d["kd_yaw"]) if "kd_yaw" in d else 1.0
         self.psi_off_max = float(d["psi_off_max"]) if "psi_off_max" in d else 0.35
+        self.sigma_obs = bool(int(d["sigma_obs"])) if "sigma_obs" in d else False
 
     def act(self, obs: np.ndarray) -> np.ndarray:
         h = np.maximum(obs.astype(np.float32) @ self.w1.T + self.b1, 0.0)
@@ -194,6 +195,10 @@ class AUVSFTrackNode(Node):
 
         self.px = self.py = self.pz = 0.0
         self.w_down = 0.0
+        # 横向误差 1-D 卡尔曼滤波（与 auv_sf_sac/env.py 的训练端逐行等价）
+        self.e_kf = None
+        self.p_kf = 4.0
+        self.q_kf = 0.02
         self._depth_now = 0.0
         self._depth_integ = 0.0
         self.depth_target = None
@@ -315,8 +320,16 @@ class AUVSFTrackNode(Node):
             fix = self.sensors.usbl(self.t, self.z)
             if fix["valid"]:
                 pr = self.path.project((fix["x"], fix["y"]), self.s_fix, window=10.0)
-                self.e_fix, self.s_fix = float(pr["e"]), float(pr["s"])
+                z_e = float(pr["e"])
+                self.e_fix, self.s_fix = z_e, float(pr["s"])
                 self.t_last_fix = self.t
+                r_var = max(0.8, 0.05) ** 2          # 部署默认 baseline 档 USBL 噪声 0.8 m
+                if self.e_kf is None:
+                    self.e_kf, self.p_kf = z_e, r_var
+                else:
+                    k_gain = self.p_kf / (self.p_kf + r_var)
+                    self.e_kf += k_gain * (z_e - self.e_kf)
+                    self.p_kf *= (1.0 - k_gain)
                 self.dr[:] = 0.0
                 self.n_fix += 1
 
@@ -329,6 +342,13 @@ class AUVSFTrackNode(Node):
         self.dr[0] += float(nrm @ d)
         self.dr[1] += float(tan @ d)
 
+        # 卡尔曼预测（与 env 一致）：横向误差按推算增量前进，方差按航程累积
+        if self.e_kf is None:
+            self.e_kf = float(self.e_fix)
+        else:
+            self.e_kf += float(nrm @ d)
+            self.p_kf += self.q_kf * abs(float(nrm @ d)) + 1e-4
+
     def _curvature(self, s: float, d: float = 0.5) -> float:
         L = self.path.length
         s0, s1 = max(s - d, 0.0), min(s + d, L)
@@ -338,7 +358,9 @@ class AUVSFTrackNode(Node):
 
     def _frame(self) -> np.ndarray:
         L = max(self.path.length, 1e-6)
-        e_c = float(np.clip(self.e_fix + self.dr[0], -20.0, 20.0))
+        e_raw = self.e_fix + self.dr[0]
+        e_use = float(self.e_kf) if self.e_kf is not None else e_raw
+        e_c = float(np.clip(e_use, -20.0, 20.0))
         s_c = float(np.clip(self.s_fix + self.dr[1], 0.0, L))
         age = float(min(max(self.t - self.t_last_fix, 0.0), 20.0))
 
@@ -353,6 +375,9 @@ class AUVSFTrackNode(Node):
             tan_l = self.path.tangent_at(min(s_c + 3.0, L))
             dpsi_l = wrap_pi(_heading_of(tan_l) - self.psi_m)
             out += [self._curvature(s_c) * 20.0, math.sin(dpsi_l), math.cos(dpsi_l)]
+
+        if getattr(self.actor, "sigma_obs", False):
+            out += [float(np.clip(math.sqrt(max(self.p_kf, 0.0)) / self.actor.e_scale, 0.0, 5.0))]
 
         if self.actor.los_obs:
             psi_path = _heading_of(tan)

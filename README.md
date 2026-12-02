@@ -31,14 +31,15 @@
 | LOS+PD 经典基线（真值状态） | 横向 RMS **0.58 m**，成功率 100% | `scripts/sanity.py` |
 | SAC 训练速度 | ~175 SPS（含反向传播，RTX 4060 Laptop） | `docs/RESULTS.md` |
 | 300k 步耗时 | 约 28 min | 同上 |
-| 训练后策略（step150k） | 横向 RMS **2.20 m**，成功率 100%（line 1.14 / arc 3.48 / sine 1.60） | `docs/RESULTS.md` |
+| **当前主推策略 `model5`** | 横向 RMS **0.64 m**，成功率 100%（line 0.51 / arc 0.72 / sine 0.76；150 m 长线 0.64） | `docs/HISTORY.md` §12 |
+| 早期策略 `ua_sf_sac_150k` | 横向 RMS 2.20 m，成功率 100%（line 1.14 / arc 3.48 / sine 1.60） | `docs/RESULTS.md` |
 | 满推稳态航速 | 0.633 m/s（setpoint 1.0） | `scripts/calibrate.py` |
 | 满差动转向率 | 0.231 rad/s @ 巡航（掉速到 46%） | `scripts/calibrate.py` |
 
-`0.58 m` 这个数字很重要：sanity.py 给经典控制器的是**真值状态**（真实横向误差 + 真实航向），
-是上限参考；RL 策略只能看到带噪声的罗经/DVL、10 Hz 的 DVL、以及"惯导 + 低频定位修正"的位置，
-两者不是同一难度。策略 2.20 m 与 0.58 m 的差距里，既有"传感器通行费"，也有策略本身没学好
-（`|e|` 曲线显示弧段一律切内弯，见 `docs/RESULTS.md` 的失败分析）。
+`0.58 m` 是经典 LOS+PD 用**真值状态**跑出来的（上限参考）；`model5` 的 0.64 m 只比它差 10%，
+但用的是带噪声的罗经/DVL、10 Hz 的 DVL、"惯导 + 低频定位修正"的位置。这条差距是怎么补上的，
+见 `docs/HISTORY.md`：**动作语义从"差动量"换成"期望航向偏置"（内环 PD 打舵）+ 横向误差卡尔曼滤波
++ 一维可信度通道 + 课程学习**（前 50k 步用高精度传感器）。
 
 顺带说明为什么做这个项目：旧方案是**纯 Python 环境训练 → Stonefish 验证**，同一套 LOS+PD 在
 Python 里 0.45–0.57 m、搬到 Stonefish 里策略却是 1.3–4.1 m，那一段就是 sim2sim 差距。
@@ -137,6 +138,10 @@ python scripts/export_npz.py runs/<run>/ua3_dr_300k_step150000.cleanrl_model \
 # B. 一条命令：Stonefish(GUI) + 策略节点 + RViz
 ./scripts/demo_stonefish.sh
 
+# C. 如果用其他策略
+cd /home/jay-wang/文档/deepseek-harness/default-workspace/auv-sf-sac
+POL=models/model2.npz ./scripts/demo_stonefish.sh    # 换模型；默认 model5
+
 # 想分开起就照 docs/DEPLOY_RVIZ.md 的三步走
 ```
 
@@ -152,6 +157,10 @@ python scripts/export_npz.py runs/<run>/ua3_dr_300k_step150000.cleanrl_model \
 /usr/bin/python3 scripts/plot_rviz.py --out track.png     # 俯视轨迹 + 误差/航速/深度
 /usr/bin/python3 scripts/plot_rviz.py --gif track.gif     # 车在跑的动画
 /usr/bin/python3 scripts/plot_rviz.py --live              # 边跑边画，不用 RViz
+
+# 指定csv
+/usr/bin/python3 scripts/plot_rviz.py \
+  --csv logs/xxx.csv --path-csv logs/ros_path_arc.csv --out figures/track_arc.png
 ```
 
 细节、参数表、踩坑记录见 [docs/DEPLOY_RVIZ.md](docs/DEPLOY_RVIZ.md)。

@@ -117,6 +117,9 @@ def main() -> int:
     d["use_lookahead"] = np.int64(1 if n_frame >= 17 else 0)
     # 横向误差归一化尺度：观测里 e 实际是 e/e_scale，部署端必须用同一个值
     esig = inspect.signature(envmod.AUVSFTrackEnv.__init__)
+    d["sigma_obs"] = np.int64(1 if ("AUV_SIGMA_OBS" in os.environ
+                                    and int(os.environ["AUV_SIGMA_OBS"]))
+                              else int(bool(esig.parameters["sigma_obs"].default)))
     d["e_scale"] = np.float64(esig.parameters["e_scale"].default)
 
     # 动作语义标签：旧模型（力矩）与新模型（航向偏置）靠它区分，节点/评测按标签分派

@@ -233,27 +233,143 @@ port = −(sp_fwd + d);  stbd = −(sp_fwd − d)
 
 ---
 
-## 10. 当前状态（文件与数字）
+## 10. 中间状态（截至 model3 时代，已被第 13 节取代）
+
+当时只有 v1/v2 早期模型与三轮奖励工程的对比（model1/2/3），文件地图与复现命令见
+**第 13 节"当前状态"**，那里是最新的。
+
+## 11. 方案 D：把"打舵"交给内环，策略只学"该偏多少度"
+
+**动机**：第 9 节三种奖励工程都没能让"横向误差 → 动作"变单调，根因是策略必须**自己实现航向环**
+（还要在 0.21 rad/s 的受限权限、46% 掉速、域随机化下实现），而 10 Hz 的折扣视野只有 10 s。
+
+**做法**：`a = [a_T, ψ_off]`，内环 PD 负责打舵，策略只给期望航向偏置：
+
+```
+ψ_des = ψ_path + ψ_off
+d = Kp·wrap(ψ_des − ψ) − Kd·r                  # 固定增益航向环
+sp = [−(sp_fwd+d), −(sp_fwd−d), hv, hv]
+```
+
+物理上仍是 2 个输入（共模推力 + 差模力矩），**欠驱动约束没破**；收敛律从"力矩时序"变成静态函数
+`ψ_off* = −atan(e/Δ)`，好学得多。
+
+### 11.1 两步验证（`scripts/yaw_loop_check.py`，训练前完成）
+
+| 项目 | 结果 |
+|---|---|
+| 阶跃 5°/10°/20°（Kp=3, Kd=1） | 上升 1.6/1.8/2.5 s、超调 8.7/7.6/5.3%、稳态误差 −0.10° |
+| 常数 `ψ_off=+10°`（直线） | e 从 +3.00 单调漂到 +5.06 m，+69 mm/s（理论 u·sin10° = 78 mm/s，吻合 88%） |
+| LOS 闭环 `ψ_off=−atan(e/4)` | e 3.00 → 0.01 m，**17.8 s 单调收敛、无反向超调** |
+
+增益扫描（Kp 2→4、Kd 0.25→1.0）：再加大只有更多超调，说明限制在推进器转子动态而非增益。
+
+### 11.2 兼容层：新旧模型可以共存
+
+旧/新模型唯一不兼容点是 `a_N` 的语义，观测与网络结构不变。做法是 npz 里加标签：
+
+| 字段 | 含义 |
+|---|---|
+| `yaw_mode` | `torque`（旧，差动量）/ `heading`（新，期望航向偏置） |
+| `kp_yaw` / `kd_yaw` | 内环增益 |
+| `psi_off_max` | 动作 ±1 对应 ±0.35 rad（≈20°） |
+| `sigma_obs` | 观测是否含可信度通道（第 12 节） |
+
+`export_npz.py` 写、`NpActor`（节点 + eval）读，**默认一律 torque**，旧 npz 缺字段即走旧路径。
+回归验证：`models/model2.npz` 重导出后 30 回合 **1.68/93%**（历史 1.66/90%，arc/line 完全一致）。
+
+### 11.3 model4：只换动作语义（结果不理想）
+
+`AUV_YAW_MODE=heading AUV_W_POT=8.0`，300k 步、~35 min、`models/model4.npz`：
+
+| 配置 | 总体 | 弧 | 直线 | 正弦 | 150 m 直线 |
+|---|---|---|---|---|---|
+| model2（力矩） | **1.68 / 93%** | 1.74 | 1.19 | 2.63/67% | **1.41** |
+| model4（航向） | 2.29 / 97% | 4.08/91% | **0.87** | **2.09** | 1.73 |
+
+直线/正弦变好、**圆弧反而崩到 4.08 m**。快照还非单调（50k 2.75 → 100k 2.37 → 250k 3.09 → 300k 2.29）。
+
+### 11.4 为什么——探针找到真原因
+
+**(a) 策略对 e 的响应是"弱且反向"的**：扫观测里的 e 通道（±1.8 m），`a1` 只从 −0.946 变到 −0.713
+（3.6 m 只改舵 0.23），方向还是正反馈。
+
+**(b) 但任务本身极简单**——环境里直接试三条固定律：
+
+```
+a1 = −1·(e/3)  →  e −1.81 → −0.27 m，末段 |e| = 0.35 m   ✅
+a1 = +1·(e/3)  →  e −1.81 → −4.87 m（发散）               ❌
+a1 = 0         →  |e| 停在 1.76 m                          ⚠️
+```
+
+**(c) 病根在观测的 e**：`e_hat = e_fix + DR` 在开局就有符号翻转（t=1 s：e_hat −3.67 vs 真值 −2.26；
+t=5 s：+1.38 vs −2.41），稳态残差 std 1.5 m（baseline）/3.4 m（degraded），**与信号同量级**：
+
+| 档 | 残差 std | corr(e_hat, e_true) |
+|---|---|---|
+| high | 0.60 m | +0.82 |
+| baseline | 1.53 m | +0.41（短窗）/+0.92（长窗） |
+| degraded | 3.37 m | **−0.44**（短窗，反相关） |
+
+→ 策略从"看不见"的信号里只能学到弱映射，这就是"过线不反打"的真正原因（不是奖励、不是动作空间）。
+
+---
+
+## 12. 滤波 + 可信度通道 + 课程学习（model5，当前最好）
+
+三处改动，全部可开关、默认不影响旧模型：
+
+1. **横向误差卡尔曼滤波**（`env.py` 的 `e_kf/p_kf/q_kf`，节点同款）：
+   USBL 到来时做量测更新（`R = usbl_noise²`），两次定位之间按 DVL/罗经推算增量预测、方差按航程累积。
+   残差 std **0.62 → 0.39 m**。
+2. **可信度通道**（`sigma_obs`）：观测每帧加 1 维 `sqrt(P)/e_scale`，即"这个 e 有多可信"
+   ——正好落地任务书要求的"观测可信度指标"。帧长 17 → 18，总观测 102 → 108。
+3. **课程学习**（`cleanrl_sac.py --curriculum-at 50000 --curriculum-quality baseline`）：
+   前 50k 步用 high 精度传感器、关 DR，让策略先学会"看见 e 就反打"，再切回 baseline + DR。
+
+```bash
+AUV_YAW_MODE=heading AUV_SIGMA_OBS=1 AUV_W_POT=8.0 AUV_QUALITY=high AUV_DR=0 \
+PYTHON=$CONDA_PREFIX/bin/python nohup systemd-inhibit --what=sleep:idle \
+  ./scripts/train.sh --exp-name model5 --total-timesteps 300000 --seed 5 \
+  --curriculum-at 50000 --curriculum-quality baseline > logs/model5.txt 2>&1 &
+```
+
+### 12.1 结果（30 回合 seed 20000，全部同口径）
+
+| 模型 | 总体 RMS | 成功率 | 弧 | 直线 | 正弦 | 150 m 直线 |
+|---|---|---|---|---|---|---|
+| `ua_sf_sac_150k`（v2 起点） | 2.20 | 100% | 3.50 | 1.15 | 1.58 | 1.90 |
+| `model2`（奖励工程最好） | 1.68 | 93% | 1.74 | 1.19 | 2.63 | 1.41 |
+| `model4`（只换动作语义） | 2.29 | 97% | 4.08 | 0.87 | 2.09 | 1.73 |
+| **`model5`（+KF+可信度+课程）** | **0.64** | **100%** | **0.72** | **0.51** | **0.76** | **0.64** |
+
+- 相对 model2：总体 **−62%**，150 m 直线 **−55%**；
+- 已经**追平甚至略优于现场调参的经典 LOS+PD 基线**（0.58 m，但那个用了真值 e 和人工调参）；
+- 训练中途 50k 就已达 1.03 m，说明"看见信号 + 会打舵"之后就没什么可学的了。
+
+---
+
+## 13. 当前状态（文件与数字）
 
 ### 模型（`models/`）
 
 | 文件 | 说明 |
 |---|---|
-| `ua_sf_sac_150k.npz` | v2 主推（弧 3.48 / 直线 1.14 / 正弦 1.60，150 m 直线 1.90 m） |
-| `model1.npz` | e/3 + w_cross 8：弧/正弦最好，直线差 |
-| `model2.npz` | e/3 + pot 8：150 m 直线最好（1.41 m），正弦差 |
-| `model3.npz` | e/3 + pot 4：直线好、长线差 |
-| `ua_sf_sac_1m.npz` / `700k` / `sf_sac_dr_300k` | 历史版本（v1 或 v2 早期） |
+| **`model5.npz`** | **当前主推**：航向语义 + KF + 可信度 + 课程，0.64 m / 100% |
+| `model2.npz` | 力矩语义 + pot 8：1.68 m，正弦偏弱 |
+| `model4.npz` | 航向语义（无 KF/课程）：2.29 m，圆弧差 |
+| `ua_sf_sac_150k.npz` | v2 起点（2.20 m），评估时需 `--e-scale 10` |
+| `model1/model3`、`ua_sf_sac_1m/700k`、`sf_sac_dr_300k` | 历史版本 |
 
 ### 代码地图
 
 ```
 cpp/sf_gym.cpp        绑定层（HeadlessManager / HeadlessApp / StonefishSim / graveyard）
-auv_sf_sac/sim.py     StonefishAUV：动作→推进器映射、深度 PID、状态与传感器读取
+auv_sf_sac/sim.py     StonefishAUV：动作→推进器映射（command / command_heading）、深度 PID、传感器读取
 auv_sf_sac/nav.py     StonefishNav：传感器直读 + 可靠性层（丢包/噪声/中断/位置辅助三档）
-auv_sf_sac/env.py     AUVSFTrackEnv：观测(102)/奖励/终止/域随机化
+auv_sf_sac/env.py     AUVSFTrackEnv：观测(102 或 108)/奖励/终止/DR/KF/动作语义分派
 auv_sf_sac/paths.py + guidance.py   三种航线 + LOS 制导
-scripts/              build / calibrate / sanity / bench / eval / export_npz / plot_rviz / demo_stonefish
+scripts/              build / calibrate / sanity / bench / eval / export_npz / plot_rviz / yaw_loop_check / demo_stonefish
 ros2/                 部署节点 + RViz 配置
 docs/                 DESIGN（设计）/ RESULTS（结果）/ DEPLOY_RVIZ（部署）/ HISTORY（本文）
 ```
@@ -263,39 +379,18 @@ docs/                 DESIGN（设计）/ RESULTS（结果）/ DEPLOY_RVIZ（部
 ```bash
 ./scripts/build.sh                                   # 编译绑定层
 python -m auv_sf_sac.register                        # 三个环境自检
-./scripts/train.sh --exp-name xxx --total-timesteps 300000 --seed 1
-python scripts/eval.py --model models/model2.npz --episodes 30
-POL=models/model2.npz ./scripts/demo_stonefish.sh    # Stonefish + RViz 演示
+python scripts/yaw_loop_check.py                     # 内环标定（不训练）
+# 主推模型：航向语义 + 可信度观测 + 课程
+AUV_YAW_MODE=heading AUV_SIGMA_OBS=1 AUV_W_POT=8.0 AUV_QUALITY=high AUV_DR=0 \
+  ./scripts/train.sh --exp-name model5 --total-timesteps 300000 --seed 5 \
+  --curriculum-at 50000 --curriculum-quality baseline
+python scripts/eval.py --model models/model5.npz --episodes 30
+POL=models/model5.npz ./scripts/demo_stonefish.sh    # Stonefish + RViz 演示（含 150 m 长线）
 ```
 
 ---
 
-## 11. 正在做：方案 D（结构改造，尚未验证）
-
-**动机**：前面三种奖励工程都没能让"横向误差 → 动作"变单调，根因是策略必须**自己实现航向环**。
-
-**做法**：把"怎么打舵"交给固定增益内环，策略只学"该偏多少度"：
-
-```
-a = [a_T, ψ_off]                               # 推力 + 期望航向偏置
-ψ_des = ψ_path + ψ_off
-d = Kp·wrap(ψ_des − ψ) − Kd·r                  # 固定增益航向环
-sp = [−(sp_fwd+d), −(sp_fwd−d), hv, hv]
-```
-
-- 物理上仍是 2 个输入（推力 + 偏航力矩），**欠驱动约束不破**；
-- 收敛律变成静态函数 `ψ_off* = −atan(e/Δ)`，比"力矩时序"好学得多；
-- 反馈自动补偿域随机化造成的舵效变化。
-
-**验证计划（不训练，10 分钟）**：
-1. 内环阶跃：`ψ_off = 5°/10°/20°` → 响应时间、超调、稳态误差（定 `Kp/Kd`）；
-2. 静态偏置闭环：常数 `ψ_off=10°` 跑直线 → `e` 是否单调收敛、横移速度是否 ≈ `u·sin(10°)`。
-
-**通过后**才训 `model4` 并重跑三类路径 + 150 m 长线对比。
-
----
-
-## 12. 经验与坑（血泪版）
+## 14. 经验与坑（血泪版）
 
 1. **`pkill -f <模式>` 会匹配到自己所在的 bash 命令行**，把自己 SIGTERM 掉，连带的补丁也写不进去 → 用 `kill <pid>` 或 `pkill -x`。
 2. `ros2 topic list` 走 daemon 时可能只剩 `/rosout`（daemon 被 SIGKILL 搞坏）→ 用 `--no-daemon`。

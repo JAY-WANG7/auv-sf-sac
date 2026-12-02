@@ -48,6 +48,8 @@ class Args:
     env_id: str = "AUV-SF-track-v0"
     """the environment id of the task"""
     total_timesteps: int = 300000
+    curriculum_at: int = 0
+    curriculum_quality: str = "baseline"
     """total timesteps of the experiments"""
     num_envs: int = 1
     """the number of parallel game environments"""
@@ -256,6 +258,14 @@ if __name__ == "__main__":
     # TRY NOT TO MODIFY: start the game
     obs, _ = envs.reset(seed=args.seed)
     for global_step in range(args.total_timesteps):
+        # 课程学习：前 curriculum_at 步用高精度传感器，之后切回目标档（含 DR）。
+        # 目的是先让策略学会"看见 e 就反打"，再让它适应噪声。
+        if args.curriculum_at > 0 and global_step == args.curriculum_at:
+            raw = envs.envs[0] if hasattr(envs, "envs") else envs
+            raw.unwrapped.quality = args.curriculum_quality   # 下次 reset 起生效
+            raw.unwrapped.use_dr = True
+            print(f"[curriculum] step {global_step}: 传感器档 → {args.curriculum_quality}, 开 DR")
+
         # ALGO LOGIC: put action logic here
         if global_step < args.learning_starts:
             actions = np.array([envs.single_action_space.sample() for _ in range(envs.num_envs)])

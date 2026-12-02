@@ -122,6 +122,9 @@ def main():
                 if "yaw_mode" in _d:
                     yaw_mode = str(_d["yaw_mode"])
     kw["yaw_mode"] = yaw_mode
+    if str(args.model).endswith(".npz"):
+        with np.load(args.model, allow_pickle=False) as _d:
+            kw["sigma_obs"] = bool(int(_d["sigma_obs"])) if "sigma_obs" in _d else False
     env = AUVSFTrackEnv(use_dr=args.dr, random_start=True, **kw)
     actor = load_actor(args.model, env)
     print(f"[eval] 动作语义 yaw_mode={yaw_mode}")
