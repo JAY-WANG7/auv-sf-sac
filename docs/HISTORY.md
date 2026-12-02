@@ -397,6 +397,6 @@ POL=models/model5.npz ./scripts/demo_stonefish.sh    # Stonefish + RViz 演示�
 3. 图形版 Stonefish 的 3D 窗口被其他窗口盖住时 **GL swap 阻塞、物理步停摆**（车不动但 DDS 还在发旧数据）→ demo 默认 `GUI=0`（nogpu）+ 节点加了"多久没 odometry"看门狗。
 4. DVL 的 `beam_positive_z="false"` 波束朝上，打不到海底 → `status=3`、`alt=30`；罗经噪声单位是**弧度**不是度。
 5. 场景里**只有静态体（Seabed）才能被 DVL 打到**，且波束不能先撞到自己船体（抬高安装点 + blanking）。
-6. 训练脚本要用 **conda 的 python**（系统 python 没有 gymnasium）：`/home/jay-wang/anaconda3/envs/rl-sf/bin/python -m auv_sf_sac.cleanrl_sac`。
+6. 训练脚本要用 **conda 的 python**（系统 python 没有 gymnasium）：`python -m auv_sf_sac.cleanrl_sac`，`scripts/train.sh` 里的 `PYTHON` 变量指向那个解释器。
 7. `tyro` 的整数参数不能写 `1e6`，要写 `1000000`。
 8. 导出/评估 npz 时**必须带对 `e_scale`**（旧模型 e/10、新模型 e/3），否则等于给网络喂错尺度的输入（`eval.py --e-scale`）。

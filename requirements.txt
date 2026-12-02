@@ -1,6 +1,13 @@
-# Python 侧运行（训练/评估）所需——C++ 绑定自己编译，不通过 pip
-numpy>=1.26,<2
+# 训练端（conda 环境，Python 3.10）
+numpy<2
 gymnasium==0.29.1
 torch>=2.4
 tensorboard
 tyro
+
+# 编译绑定层用（系统里有 pybind11 头文件时可以不加）
+# pybind11>=2.11
+
+# 绘图脚本 scripts/plot_rviz.py 用的是系统 python3 的 matplotlib + rclpy，
+# 不在这个文件里（它跟 ROS 2 同解释器）：
+#   sudo apt install python3-matplotlib

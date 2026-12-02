@@ -18,3 +18,10 @@ logs_*.txt
 # 编辑器
 .vscode/
 .idea/
+
+# 训练产物 / 大文件
+*.cleanrl_model
+tensorboard/
+logs_*/
+*.pid
+.DS_Store

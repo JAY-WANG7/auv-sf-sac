@@ -5,7 +5,7 @@
 两条路用的是**同一套物理参数**（同一份水动力/推进器模型），所以这里是纯粹的"部署 + 展示"，
 不是 sim2sim 换模型。
 
-![RViz 里的闭环跟踪](rviz_demo.png)
+![RViz 里的闭环跟踪](../figures/rviz_demo.png)
 
 （上图：绿=参考航线，蓝=已航行轨迹，白字=实时 `e / s / u / depth / 动作`，橙色方块+红箭头=车体与艏向。）
 
@@ -117,7 +117,7 @@ RViz 只是一个"看标记"的客户端，标记本身是普通数据，所以�
 /usr/bin/python3 scripts/plot_rviz.py --live
 ```
 
-![matplotlib 版：俯视轨迹 + 误差/航速/深度](rviz_matplotlib.png)
+![matplotlib 版：俯视轨迹 + 误差/航速/深度](../figures/rviz_matplotlib.png)
 
 matplotlib 在**系统 python3** 里（3.6.3），conda 的 `rl-sf` 里没有——所以绘图脚本用 `/usr/bin/python3` 跑，
 和节点同一个解释器，`--live` 才能直接 `import rclpy`。
@@ -126,7 +126,7 @@ matplotlib 在**系统 python3** 里（3.6.3），conda 的 `rl-sf` 里没有—
 上半是俯视图（横轴北、纵轴东，绿=航线、按时间上色的轨迹、黄线=横向偏差、箭头=终点航向），
 下半是误差 / 航速 / 深度三条曲线。`--gif` 出的动画是同一个俯视图里车慢慢跑完 60 m（红轨迹长出来）：
 
-![动画](rviz_demo.gif)
+![动画](../figures/rviz_demo.gif)
 
 配色刻意对齐 RViz 配置：绿=参考航线、蓝=轨迹（按时间上色）、橙=车体、黄=横向偏差连线，
 背景也是同一个深灰。CSV 里存的是 ROS 的 NED（x=北, y=东），脚本内部换成 map 系（右=东, 上=北）再画，

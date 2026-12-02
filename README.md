@@ -45,7 +45,7 @@
 Python 里 0.45–0.57 m、搬到 Stonefish 里策略却是 1.3–4.1 m，那一段就是 sim2sim 差距。
 现在训练和评估都用同一个 Stonefish 物理，这个差距被消掉了，剩下的误差是纯粹的"策略行不行"。
 
-![训练后的 6 个回合轨迹（蓝=参考航线，彩=实走）](figures/track.png)
+![训练后的 6 个回合轨迹（蓝=参考航线，彩=实走）](figures/track_model5.png)
 
 ## 架构
 
@@ -132,14 +132,12 @@ matplotlib——训练环境一般不装它）。
 
 ```bash
 # A. 导出策略（conda 里跑，节点侧不需要 torch）
-python scripts/export_npz.py runs/<run>/ua3_dr_300k_step150000.cleanrl_model \
-    --out models/ua_sf_sac_150k.npz
+python scripts/export_npz.py runs/<run>/model5.cleanrl_model -o models/model5.npz
 
 # B. 一条命令：Stonefish(GUI) + 策略节点 + RViz
 ./scripts/demo_stonefish.sh
 
-# C. 如果用其他策略
-cd /home/jay-wang/文档/deepseek-harness/default-workspace/auv-sf-sac
+# C. 如果用其他策略（在仓库根目录执行）
 POL=models/model2.npz ./scripts/demo_stonefish.sh    # 换模型；默认 model5
 
 # 想分开起就照 docs/DEPLOY_RVIZ.md 的三步走
@@ -212,6 +210,8 @@ ROS 2 节点。所以 `cpp/sf_gym.cpp` 是手写的：整个绑定只暴露 13 �
 ## 目录
 
 ```
+requirements.txt            # 训练端依赖（numpy / gymnasium / torch / tyro）
+LICENSE                     # MIT
 cpp/sf_gym.cpp              # pybind11 绑定（HeadlessManager / HeadlessApp / StonefishSim + install_ins）
 scenarios/girona500_underactuated.scn  # 训练场景：4 推进器欠驱动 + DVL/罗经 + 海底
 scenarios/girona500_train.scn   # 改造前的 5 推进器版本（保留作对照）
@@ -231,6 +231,10 @@ scripts/{calibrate,sanity,bench,eval,plot_track,export_npz}.py
 docs/DESIGN.md              # 设计细节、坐标约定、标定数据、踩坑记录
 docs/RESULTS.md             # 参考训练的结果与对比
 docs/DEPLOY_RVIZ.md         # 放回 Stonefish + RViz 3D 的完整步骤
+docs/HISTORY.md             # 按时间顺序的完整进展记录（含所有失败实验与数字）
+models/model5.npz           # 当前主推策略（0.64 m / 100%）；model2/4 等留作对比
+figures/                    # 结果图：track_*.png 三类航线、rviz_* RViz/绘图、kf_demo.png 滤波讲解
+cleanrl_utils/              # 从 CleanRL 复制的经验回放缓冲
 ```
 
 ## 许可与出处

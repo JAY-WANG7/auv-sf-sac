@@ -21,10 +21,19 @@ if [ -n "${CONDA_PREFIX:-}" ]; then
   export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v "conda" | paste -sd:)
 fi
 
+# ROS 2 环境：默认 jazzy；装了别的发行版就 ROS_DISTRO=humble ./scripts/demo_stonefish.sh
+ROS_DISTRO=${ROS_DISTRO:-jazzy}
+ROS_SETUP=${ROS_SETUP:-/opt/ros/$ROS_DISTRO/setup.bash}
 # shellcheck disable=SC1091
-source /opt/ros/jazzy/setup.bash
-# shellcheck disable=SC1091
-source "${ROS_WS:-$HOME/ros2_sf}/install/setup.bash"
+source "$ROS_SETUP"
+# 包含 stonefish_ros2 的工作区（默认 ~/ros2_sf），没 source 过就自己指定
+ROS_WS=${ROS_WS:-$HOME/ros2_sf}
+if [ -f "$ROS_WS/install/setup.bash" ]; then
+  # shellcheck disable=SC1091
+  source "$ROS_WS/install/setup.bash"
+else
+  echo "warning: 找不到 $ROS_WS/install/setup.bash —— stonefish_ros2 可能没装，试试 ROS_WS=/path/to/ws"
+fi
 
 SCN=${SCN:-$PWD/scenarios/girona500auv_demo.scn}
 POL=${POL:-models/model5.npz}
